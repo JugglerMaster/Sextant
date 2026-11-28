@@ -121,6 +121,10 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M7 10l5-5 5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span>Updates</span>
         </button>
+        <button class="nav-item nav-admin" data-page="store" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7l8-3 8 3-8 3-8-3z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M5 9.5v9l7 3.5 7-3.5v-9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M12 13v8" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+          <span>Store</span>
+        </button>
         <button class="nav-item" data-page="security" type="button">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.6-2.8 8-7 10-4.2-2-7-5.4-7-10V6z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M9 12l2 2 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span>Security</span>
@@ -807,6 +811,28 @@
         </div>
       </section>
 
+      <section class="page" id="page-store" hidden>
+        <article class="panel">
+          <div class="panel-head">
+            <div><p class="eyebrow">Store</p><h2>Custom packages</h2></div>
+            <span class="form-hint" id="store-state-label"></span>
+          </div>
+          <p class="form-hint">Publish artifacts for the custom package manager. Each artifact is hash-verified by agents over the authenticated channel. Custom rules are pinned to an exact release — latest is never supported for custom packages. PM or admin role required.</p>
+          <form id="store-publish-form" class="form-grid" novalidate>
+            <label class="field field-wide"><span>Package</span><select id="store-package-select"><option value="__new__">New package…</option></select></label>
+            <label class="field" id="store-new-name-field"><span>Name</span><input id="store-new-name" maxlength="120" placeholder="e.g. Apache nginx"></label>
+            <label class="field" id="store-new-vendor-field"><span>Vendor</span><input id="store-new-vendor" maxlength="120" placeholder="optional"></label>
+            <label class="field"><span>Version</span><input id="store-version" placeholder="0.4.0" maxlength="128" required pattern="^[0-9]+(\.[0-9]+){1,6}$"></label>
+            <label class="field"><span>Artifact type</span><select id="store-artifact-type" required><option value="deb">deb</option><option value="rpm">rpm</option><option value="sh">sh (shell script)</option><option value="ps1">ps1 (PowerShell)</option><option value="exe">exe</option><option value="msi">msi</option></select></label>
+            <label class="field"><span>Channel</span><select id="store-channel"><option value="stable">stable</option><option value="beta">beta</option></select></label>
+            <label class="field field-wide"><span>Artifact file</span><input id="store-file" type="file" required></label>
+            <div class="field"><button class="button button-primary" type="submit">Publish</button></div>
+          </form>
+          <div id="store-releases" class="table-wrap"></div>
+          <p class="form-error" id="store-error" role="alert"></p>
+        </article>
+      </section>
+
       <section class="page" id="page-settings" hidden>
         <nav class="tabs settings-tabs" id="settings-tabs" aria-label="Settings sections">
           <button class="tab is-active" data-settings-tab="profile" type="button">Profile</button>
@@ -1070,6 +1096,7 @@
         <label class="checkbox-row"><input type="checkbox" name="allow_shell"> Remote shell</label>
         <label class="checkbox-row"><input type="checkbox" name="allow_power"> Power actions</label>
         <label class="checkbox-row"><input type="checkbox" name="allow_service"> Service control</label>
+        <label class="checkbox-row"><input type="checkbox" name="allow_packages"> Package control</label>
         <label class="checkbox-row"><input type="checkbox" name="allow_discovery"> Agent-relayed discovery</label>
       </div>
       <div class="checkbox-grid">

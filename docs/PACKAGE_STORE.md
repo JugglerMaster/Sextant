@@ -338,13 +338,12 @@ Download authorization checks:
 
 ## 12. UI
 
-**Store page**
+**Store page** (admin-only, separate nav entry — not a tab inside the Packages tab)
 
-- Catalog with icon, name, vendor, platforms, latest version.
-- Package detail: versions, changelog, size, hash, install profile, assignments, download/install counts.
-- Upload wizard: artifact, manifest, metadata; shows the server-computed hash and verification result.
-- Yank/archive with confirmation and reason.
-- Storage usage and unreferenced blobs.
+- Catalog with name, vendor, artifact type, channel, version, status (`published`/`yanked`).
+- **Publish** form: create a package (name/vendor/kind/channel) or upload a release (release version + artifact file); the server re-computes SHA-256 and size and shows the verification result.
+- Per-package release inventory with size/hash and a yank / archive action.
+- Download counts and assignments remain on the Packages tab (rules pinned per device).
 
 **Device drawer → Packages tab**
 

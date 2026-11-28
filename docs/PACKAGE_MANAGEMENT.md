@@ -1,6 +1,6 @@
 # Package management — plan
 
-**Status:** P0 implemented (read-only apt/winget inventory) and P1 implemented (per-device apt/dnf/winget/choco desired-state API, batched package jobs, and a device Packages tab with inventory filtering, heartbeat/inventory age, and a desired-state rule editor — including the custom-package manager). Store installs for custom artifacts are implemented (hash-verified, store-pinned); group assignment and table pagination are pending.
+**Status:** P0 implemented (read-only apt/winget inventory) and P1 implemented (per-device apt/dnf/winget/choco desired-state API, batched package jobs, and a device Packages tab with inventory filtering, heartbeat/inventory age, and a desired-state rule editor — including the custom-package manager). Store installs for custom artifacts are implemented (hash-verified, store-pinned), with an admin-only Store page for catalog/publish/yank and per-rule toggle — including custom artifacts — in the rules table. Group assignment and table pagination are pending.
 **Scope:** per-device, desired-state management of operating-system applications for Linux and Windows, using native package managers where possible and a self-hosted store for everything else.
 
 Related: [Package store](PACKAGE_STORE.md), [Self-update](SELF_UPDATE.md), [Agents](AGENTS.md), [Security](SECURITY.md), [Roadmap](ROADMAP.md).
@@ -239,6 +239,13 @@ Artifact kinds (`.deb`, `.rpm`, `.sh` on Linux; `.exe`, `.msi`, `.ps1` on Window
 
 **Non-goals for custom packages (v1):** arbitrary scripts on Windows (only queryable `.ps1` with `-File`), packages from external URLs (store-pinned only), signature verification against a trusted key (hash pinning on the store holds the same guarantee), and group/tag assignment (phase 2).
 
+**Rules table polish (implemented):**
+
+- Rules render in the Device drawer → Packages tab with a checkbox per rule: `off` rules are skipped by sync and drift; the `on`/`off` state is persisted through `PUT /api/agents/{id}/packages` and controls whether the rule is applied by the reconciler.
+- Each drifting rule carries an **Apply now** button that POSTs to `.../packages/sync?rule=<manager>|<package>` (server-side filter, validated as `manager|package`); it queues only the matching action.
+- The table shows pin mode as a chip: `pinned` (custom release / pinned version), `latest` (non-custom), and no chip for present/absent.
+- Custom packages additionally show the artifact kind (`.deb`/`.rpm`/`.sh`/`.exe`/`.msi`/`.ps1`) and the exact artifact release the rule pins.
+
 ---
 
 ## 8. Agent implementation
@@ -280,10 +287,11 @@ Package policy changes are **admin-only** because they translate into root actio
 **Device drawer → Packages tab**
 
 - Manager tabs (`apt`, `dnf`, `winget`, …) with counts.
-- Table: package, installed version, desired state, available version, status (`compliant`, `drift`, `installing`, `failed`, `reboot required`).
+- Table: package, installed version, desired state (with pin-mode chip), drift status (`compliant`, `drift`, `installing`, `failed`, `reboot required`).
 - Add rule dialog: search installed packages, or enter a package name; choose state/version; show the exact command that will run.
 - Per-package history and last error.
-- “Sync now”, “Dry run”, and “Refresh inventory”.
+- “Sync now” (staged), per-rule **Apply now** (queues only the matching action), per-rule `enabled` toggle (skips the rule at sync), and pin-mode chips.
+- Store page: admin-only artifact-catalog + publish/yank UI (see [PACKAGE_STORE.md](PACKAGE_STORE.md) §12).
 - Compliance banner and filters for non-compliant devices.
 
 **Fleet view**

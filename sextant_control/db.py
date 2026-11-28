@@ -2394,7 +2394,7 @@ class Database:
                        (id, agent_id, manager, package, desired_state, version_spec,
                         kind, artifact_release_id, install_arg,
                         enabled, created_by, created_at, updated_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)""",
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         "rule_" + secrets.token_hex(8),
                         agent_id,
@@ -2405,6 +2405,7 @@ class Database:
                         str(rule.get("kind", ""))[:20],
                         str(rule.get("artifact_release_id", ""))[:64],
                         str(rule.get("install_arg", ""))[:64],
+                        int(bool(rule.get("enabled", True))),
                         actor,
                         now,
                         now,

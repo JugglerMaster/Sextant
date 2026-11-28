@@ -1263,3 +1263,20 @@ body.drawer-open .minimized-drawers { right: calc(min(850px, 94vw) + 16px); }
 }
 
 .remote-jobs-pager { display: flex; align-items: center; justify-content: center; gap: 10px; margin-top: 12px; }
+
+/* Store page (custom packages) */
+.field-wide { grid-column: 1 / -1; }
+.store-release-group { margin-top: 16px; }
+.store-release-group:first-child { margin-top: 0; }
+.store-release-group .section-toolbar { align-items: center; }
+.store-release-group .mono { font-size: 11px; }
+
+/* Package tables */
+.row-disabled { opacity: 0.5; }
+.row-disabled td { border-color: var(--line); }
+.table-wrap { overflow-x: auto; }
+.status-pill button { cursor: pointer; }
+button.status-pill { cursor: pointer; font-size: 9px; font-weight: 750; }
+
+/* hidden attribute must work regardless of display rules */
+[hidden] { display: none !important; }

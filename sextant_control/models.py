@@ -105,6 +105,7 @@ class PackageRuleIn(BaseModel):
     kind: str = Field(default="", max_length=16)
     artifact_release_id: str = Field(default="", max_length=64)
     install_arg: str = Field(default="", max_length=64)
+    enabled: bool = True
 
 
 class AgentEnrollIn(BaseModel):

@@ -28,6 +28,9 @@ const state = {
   remoteJobId: null,
   remoteTimer: null,
   dockerHosts: [],
+  storePackages: [],
+  storeReleases: {},
+  packagesDrift: {},
   dockerHostId: null,
   dockerHostDetail: null,
   dockerTab: "overview",
@@ -128,7 +131,7 @@ const HISTORY_PAGE_SIZES = [25, 50, 100];
 const HISTORY_STATUS_FILTERS = ["all", "queued", "dispatched", "succeeded", "failed", "cancelled"];
 const HISTORY_SEARCH_DELAY = 300;
 const FLEET_STATUS_VALUES = ["all", "online", "offline", "alerts"];
-const ADMIN_PAGES = ["enroll", "audit", "users", "profiles", "remote-install", "updates"];
+const ADMIN_PAGES = ["enroll", "audit", "users", "profiles", "remote-install", "updates", "store"];
 const THEME_KEY = "sextant.theme";
 const PAGE_META = {
   overview: ["Fleet", "Live machines and health at a glance."],
@@ -142,6 +145,7 @@ const PAGE_META = {
   profiles: ["Profiles", "Global agent behavior, cadence, modules, and tag assignments."],
   "remote-install": ["Remote install", "Install a Linux agent over key-based SSH."],
   updates: ["Updates", "Server release checks, self-update, and rollback."],
+  store: ["Store", "Publish and manage artifacts for the custom package manager."],
   security: ["Security", "Session, identity provider, and account settings."],
   settings: ["Settings", "Your profile, server, directory, and discovery SSH settings."],
 };
@@ -180,6 +184,14 @@ function clear(el) {
 function setText(id, text) {
   const el = $(id);
   if (el) el.textContent = text;
+}
+
+function formatBytes(bytes) {
+  const n = Number(bytes || 0);
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 function interactiveTable(table, { placeholder = "Filter", pageSize = 25 } = {}) {
@@ -1393,6 +1405,7 @@ function navigate(page, load = true) {
   if (page === "users") loadUsers();
   if (page === "profiles") loadProfiles();
   if (page === "remote-install") loadRemoteInstall();
+  if (page === "store") loadStorePage();
   if (page === "updates") {
     renderUpdatesTabs();
     renderUpdatesPanel();
@@ -2301,6 +2314,14 @@ function updateDrawerChrome() {
   });
 }
 
+function switchDrawerTab(tab) {
+  state.detailTab = tab;
+  document.querySelectorAll("#drawer-tabs .tab").forEach((tabEl) => {
+    tabEl.classList.toggle("is-active", tabEl.dataset.tab === tab);
+  });
+  renderTab();
+}
+
 function renderDrawerActions(agent) {
   const actions = $("drawer-actions");
   clear(actions);
@@ -2309,6 +2330,15 @@ function renderDrawerActions(agent) {
     return;
   }
   const powerAllowed = agent.policy?.allow_power !== false;
+  const pending = state.packagesDrift[agent.id] || 0;
+  if (pending > 0 && state.permissions.operate) {
+    const pill = h(
+      "button",
+      { class: "status-pill warning", type: "button", title: `${pending} pending package action${pending === 1 ? "" : "s"} — review in the Packages tab`, onClick: () => switchDrawerTab("packages") },
+      `${pending} package action${pending === 1 ? "" : "s"}`,
+    );
+    actions.append(pill);
+  }
   if (agent.mac) actions.append(button("Wake", "button-secondary", () => wakeAgent(agent)));
   if (!agent.online) {
     actions.append(h("span", { class: "form-hint" }, "Offline: shell and service actions are disabled until the next heartbeat."));
@@ -2440,6 +2470,7 @@ function renderOverview(body) {
               ? "Blocked"
               : "Profile/local",
         ),
+        infoTile("Package control", agent.policy?.allow_packages === false ? "Blocked" : "Allowed"),
         infoTile("Watched services", (agent.watch_services || []).join(", ") || "None"),
       ),
       h("p", { class: "form-hint" }, "Server policy applies on the next heartbeat, but a local agent config can still deny an action."),
@@ -3254,6 +3285,9 @@ function renderPackages(body) {
 
   api(`/api/agents/${agent.id}/packages`)
     .then((data) => {
+      const drift = data.drift || [];
+      state.packagesDrift[agent.id] = drift.length;
+      if (state.detailAgent?.id === agent.id) updateDrawerChrome();
       const inventory = data.inventory || [];
       const managers = (data.managers || []).map((manager) => `${manager.name}${manager.version ? ` (${manager.version})` : ""}`);
       const lastInventory = inventory
@@ -3273,8 +3307,10 @@ function renderPackages(body) {
 
 function renderPackageRules(host, agent, initialRules, drift) {
   clear(host);
-  let rules = initialRules.map((rule) => ({ ...rule }));
+  let rules = initialRules.map((rule) => ({ ...rule, enabled: rule.enabled !== false }));
   const editable = state.permissions.admin;
+  let editing = null;
+
   const header = h(
     "div",
     { class: "section-toolbar" },
@@ -3293,25 +3329,54 @@ function renderPackageRules(host, agent, initialRules, drift) {
         ),
       )
     : null;
-  const form = editable ? packageRuleForm(agent, rules, (updated) => {
-    rules = updated;
-    draw();
-  }) : null;
+
+  const formSlot = h("div", {});
   const tableHost = h("div", { class: "table-wrap" });
-  const save = editable
-    ? button("Save rules", "button-primary button-small", async () => {
-        try {
-          await api(`/api/agents/${agent.id}/packages`, { method: "PUT", body: rules });
-          toast("Package rules saved.");
-          renderTab();
-        } catch (error) {
-          toast(error.message, "error");
-        }
-      })
-    : null;
+
+  const rebuildForm = () => {
+    clear(formSlot);
+    if (!editable) return;
+    const form = packageRuleForm(agent, rules, {
+      editing,
+      onSubmit: (updated) => {
+        rules = updated;
+        editing = null;
+        rebuildForm();
+        draw();
+      },
+    });
+    formSlot.append(form);
+  };
+
   const draw = () => {
     clear(tableHost);
-    if (form) form.dataset.rules = JSON.stringify(rules);
+    if (!editable) {
+      const rows = rules.map((rule) => {
+        const isCustom = rule.manager === "custom";
+        const stateText = isCustom
+          ? `${rule.kind} · ${rule.artifact_release_id || "?"}`
+          : rule.desired_state === "version"
+            ? `version ${rule.version_spec}`
+            : rule.desired_state;
+        return h(
+          "tr",
+          {},
+          h("td", {}, isCustom ? `custom · ${rule.kind}` : rule.manager),
+          h("td", {}, rule.package),
+          h("td", {}, stateText),
+          h("td", {}, "—"),
+        );
+      });
+      tableHost.append(
+        h(
+          "table",
+          { class: "data-table" },
+          h("thead", {}, h("tr", {}, h("th", {}, "Manager"), h("th", {}, "Package"), h("th", {}, "State"), h("th", {}, ""))),
+          h("tbody", {}, ...rows),
+        ),
+      );
+      return;
+    }
     if (!rules.length) {
       tableHost.append(h("div", { class: "empty-inline" }, "No desired-state rules. Installed packages are unmanaged."));
       return;
@@ -3319,41 +3384,116 @@ function renderPackageRules(host, agent, initialRules, drift) {
     const rows = rules.map((rule, index) => {
       const isCustom = rule.manager === "custom";
       const stateText = isCustom
-        ? `${rule.desired_state} — ${rule.kind} · ${rule.artifact_release_id || "?"}`
+        ? `${rule.kind} · ${rule.artifact_release_id || "?"}`
         : rule.desired_state === "version"
           ? `version ${rule.version_spec}`
           : rule.desired_state;
+      const chipClass = isCustom
+        ? "status-pill neutral"
+        : rule.desired_state === "latest"
+          ? "status-pill warning"
+          : rule.desired_state === "version"
+            ? "status-pill neutral"
+            : "";
+      const chipText = isCustom ? "pinned" : rule.desired_state === "latest" ? "latest" : rule.desired_state === "version" ? "pinned" : "";
+      const driftAction = drift && drift.find((d) => d.manager === rule.manager && d.package === rule.package);
       return h(
         "tr",
-        {},
-        h("td", {}, isCustom ? `${rule.manager} · ${rule.kind}` : rule.manager),
+        { class: rule.enabled === false ? "row-disabled" : "" },
+        h("td", {},
+          h("span", {}, isCustom ? "custom" : rule.manager),
+          isCustom ? h("span", { class: "status-pill neutral" }, rule.kind) : null,
+        ),
         h("td", {}, rule.package),
-        h("td", { title: isCustom ? `artifact release ${rule.artifact_release_id}` : "" }, stateText),
-        editable
-          ? h("td", {}, button("Remove", "button-ghost button-small", () => {
-              rules.splice(index, 1);
+        h(
+          "td",
+          { title: isCustom ? `artifact release ${rule.artifact_release_id}` : "" },
+          h("span", {}, stateText),
+          chipText ? h("span", { class: chipClass }, chipText) : null,
+        ),
+        h(
+          "td",
+          {},
+          h(
+            "div",
+            { class: "user-row-actions" },
+            h("label", { class: "checkbox-row", style: "border:0; background:transparent; padding:0 2px;" },
+              h("input", {
+                type: "checkbox",
+                checked: rule.enabled !== false,
+                onChange: (event) => {
+                  rule.enabled = event.target.checked;
+                  draw();
+                },
+              }),
+              rule.enabled === false ? "off" : "on",
+            ),
+            driftAction
+              ? button("Apply now", "button-secondary button-small", async () => {
+                  try {
+                    const result = await api(
+                      `/api/agents/${agent.id}/packages/sync?rule=${encodeURIComponent(`${rule.manager}|${rule.package}`)}`,
+                      { method: "POST" },
+                    );
+                    toast(result.queued ? "Rule applied — sync queued." : "Nothing to apply for this rule.");
+                    if (result.queued) loadDashboard(true);
+                    renderTab();
+                  } catch (error) {
+                    toast(error.message, "error");
+                  }
+                })
+              : null,
+            button("Edit", "button-ghost button-small", () => {
+              editing = rule;
+              rebuildForm();
               draw();
-            }))
-          : h("td", {}, "—"),
+            }),
+            button("Remove", "button-ghost button-small", () => {
+              rules.splice(index, 1);
+              editing = editing && editing.manager === rule.manager && editing.package === rule.package ? null : editing;
+              rebuildForm();
+              draw();
+            }),
+          ),
+        ),
       );
     });
     tableHost.append(
       h(
         "table",
         { class: "data-table" },
-        h("thead", {}, h("tr", {}, h("th", {}, "Manager"), h("th", {}, "Package"), h("th", {}, "Desired state"), h("th", {}, ""))),
+        h("thead", {}, h("tr", {}, h("th", {}, "Manager"), h("th", {}, "Package"), h("th", {}, "State"), h("th", {}, ""))),
         h("tbody", {}, ...rows),
       ),
     );
   };
+
+  rebuildForm();
+
   host.append(header);
   if (driftList) host.append(driftList);
-  if (form) host.append(form);
-  host.append(tableHost, h("div", { class: "section-toolbar" }, save || h("span", {}, "")));
+  host.append(formSlot);
+  host.append(tableHost);
+  if (editable) {
+    const saveToolbar = h(
+      "div",
+      { class: "section-toolbar" },
+      button("Save rules", "button-primary button-small", async () => {
+        try {
+          await api(`/api/agents/${agent.id}/packages`, { method: "PUT", body: rules });
+          toast("Package rules saved.");
+          renderTab();
+        } catch (error) {
+          toast(error.message, "error");
+        }
+      }),
+    );
+    host.append(saveToolbar);
+  }
   draw();
 }
 
-function packageRuleForm(agent, rules, onChange) {
+function packageRuleForm(agent, rules, { editing = null, onSubmit } = {}) {
   const manager = h(
     "select",
     {},
@@ -3369,10 +3509,6 @@ function packageRuleForm(agent, rules, onChange) {
     h("option", { value: "version" }, "pinned version"),
   );
   const version = h("input", { type: "text", placeholder: "version (for pinned)", maxlength: "128", disabled: true });
-  state.addEventListener("change", () => {
-    version.disabled = state.value !== "version";
-    if (version.disabled) version.value = "";
-  });
   const kind = h(
     "select",
     {},
@@ -3386,7 +3522,7 @@ function packageRuleForm(agent, rules, onChange) {
   const release_field = h("label", { class: "field", hidden: true }, h("span", {}, "Artifact release"), release, release_hint);
   const version_field = h("label", { class: "field" }, h("span", {}, "Version"), version);
 
-  const addBtn = button("Add rule", "button-secondary button-small", (event) => {
+  const submitting = (event) => {
     event.preventDefault();
     const packageName = name.value.trim();
     if (!packageName) {
@@ -3394,13 +3530,13 @@ function packageRuleForm(agent, rules, onChange) {
       return;
     }
     const isCustom = manager.value === "custom";
-    const next = rules.filter((rule) => !(rule.manager === manager.value && rule.package === packageName));
     if (isCustom) {
       const releaseId = release.value;
       if (!releaseId) {
         toast("Choose an artifact release.", "error");
         return;
       }
+      const next = rules.filter((rule) => !(rule.manager === "custom" && rule.package === packageName));
       next.push({
         manager: "custom",
         package: packageName,
@@ -3409,28 +3545,27 @@ function packageRuleForm(agent, rules, onChange) {
         kind: kind.value,
         artifact_release_id: releaseId,
         install_arg: kind.value === "exe" ? install_arg.value.trim() : "",
+        enabled: editing ? editing.enabled !== false : true,
       });
-    } else {
-      if (state.value === "version" && !version.value.trim()) {
-        toast("Enter a version for a pinned rule.", "error");
-        return;
-      }
-      next.push({
-        manager: manager.value,
-        package: packageName,
-        desired_state: state.value,
-        version_spec: state.value === "version" ? version.value.trim() : "",
-      });
+      onSubmit(next.sort((a, b) => `${a.manager}:${a.package}`.localeCompare(`${b.manager}:${b.package}`)));
+      return;
     }
-    rules.length = 0;
-    rules.push(...next.sort((a, b) => `${a.manager}:${a.package}`.localeCompare(`${b.manager}:${b.package}`)));
-    name.value = "";
-    version.value = "";
-    kind.value = "deb";
-    release.value = "";
-    install_arg.value = "";
-    onChange(rules);
-  }, false);
+    if (state.value === "version" && !version.value.trim()) {
+      toast("Enter a version for a pinned rule.", "error");
+      return;
+    }
+    const next = rules.filter((rule) => !(rule.manager === manager.value && rule.package === packageName));
+    next.push({
+      manager: manager.value,
+      package: packageName,
+      desired_state: state.value,
+      version_spec: state.value === "version" ? version.value.trim() : "",
+      enabled: editing ? editing.enabled !== false : true,
+    });
+    onSubmit(next.sort((a, b) => `${a.manager}:${a.package}`.localeCompare(`${b.manager}:${b.package}`)));
+  };
+
+  const addBtn = button("Add rule", "button-secondary button-small", submitting, false);
 
   const form = h(
     "form",
@@ -3470,16 +3605,23 @@ function packageRuleForm(agent, rules, onChange) {
         release.append(h("option", { value: r.id }, `${pkgName} · ${r.version}`));
       }
       release_hint.hidden = true;
-      release.value = found[0].release.id;
+      const target = editing ? editing.artifact_release_id : "";
+      release.value = target && [...found].some((f) => f.release.id === target) ? target : found[0].release.id;
     } catch (error) {
       release_hint.textContent = "Could not load store releases.";
     }
   };
 
+  const versionToggle = () => {
+    version.disabled = state.value !== "version";
+    if (version.disabled) version.value = "";
+  };
+  state.addEventListener("change", versionToggle);
+
   const layout = () => {
     const isCustom = manager.value === "custom";
     state.disabled = isCustom;
-    state.value = "present";
+    if (isCustom) state.value = "present";
     version_field.hidden = isCustom;
     kind_field.hidden = !isCustom;
     release_field.hidden = !isCustom;
@@ -3494,10 +3636,25 @@ function packageRuleForm(agent, rules, onChange) {
     if (manager.value === "custom") void refreshReleases();
   });
 
+  if (editing) {
+    manager.value = editing.manager;
+    name.value = editing.package;
+    if (editing.manager === "custom") {
+      kind.value = editing.kind;
+      install_arg.value = editing.install_arg || "";
+    } else {
+      state.value = editing.desired_state;
+      version.value = editing.version_spec || "";
+      versionToggle();
+    }
+    addBtn.textContent = "Update rule";
+  }
+
   form.setAttribute("data-agent", agent.id);
   layout();
   return form;
 }
+
 function renderPackageInventory(host, inventory) {
   clear(host);
   if (!inventory.length) {
@@ -3510,7 +3667,12 @@ function renderPackageInventory(host, inventory) {
       {},
       h("td", {}, pkg.package),
       h("td", {}, pkg.version || "—"),
-      h("td", {}, pkg.manager),
+      h(
+        "td",
+        {},
+        h("span", {}, pkg.manager),
+        pkg.manager === "custom" ? h("span", { class: "status-pill neutral" }, "custom") : null,
+      ),
       h("td", {}, pkg.arch || "—"),
     ),
   );
@@ -4224,6 +4386,7 @@ function openAgentEditDialog(agent) {
   form.elements.allow_power.checked = agent.policy?.allow_power !== false;
   form.elements.allow_service.checked = agent.policy?.allow_service !== false;
   form.elements.allow_discovery.checked = agent.policy?.allow_discovery === true;
+  form.elements.allow_packages.checked = agent.policy?.allow_packages !== false;
   form.elements.docker_enabled.checked = agent.policy?.docker_enabled === true;
   form.elements.allow_docker_exec.checked = agent.policy?.allow_docker_exec === true;
   form.elements.allow_docker_compose.checked = agent.policy?.allow_docker_compose === true;
@@ -7348,6 +7511,192 @@ function renderSettingsTabs() {
 
 function updatesTabs() {
   return [...document.querySelectorAll("#updates-tabs .tab")];
+}
+
+function storeReleasesFor(pkg) {
+  const rel = state.storeReleases[pkg];
+  return Array.isArray(rel) ? rel : [];
+}
+
+function storePackageLabel(pkg) {
+  return `${pkg.name} · ${pkg.slug}`;
+}
+
+function loadStorePage() {
+  const container = $("store-releases");
+  const stateLabel = $("store-state-label");
+  if (stateLabel) setText("store-state-label", "Loading store…");
+  api("/api/store/packages")
+    .then((data) => {
+      state.storePackages = data.packages || [];
+      const select = $("store-package-select");
+      if (select) {
+        select.options.length = 0;
+        select.append(h("option", { value: "__new__" }, "New package…"));
+        for (const pkg of state.storePackages) {
+          select.append(h("option", { value: pkg.slug }, `${pkg.name} · ${pkg.slug}`));
+        }
+      }
+      syncStorePublishForm();
+      if (!state.storePackages.length) {
+        if (stateLabel) setText("store-state-label", "Store is empty — publish your first artifact.");
+        if (container) clear(container);
+        return;
+      }
+      const jobs = state.storePackages.map((pkg) =>
+        api(`/api/store/packages/${pkg.slug}`).then((detail) => {
+          state.storeReleases[pkg.slug] = detail.releases || [];
+          return detail;
+        }).catch(() => ({ releases: [] })));
+      Promise.all(jobs).then(() => {
+        if (stateLabel) setText("store-state-label", `${state.storePackages.length} packages · ${state.storePackages.reduce((n, pkg) => n + storeReleasesFor(pkg.slug).length, 0)} releases`);
+        renderStoreReleases();
+      });
+    })
+    .catch((error) => {
+      if (stateLabel) setText("store-state-label", "Could not load the store.");
+      if (container) clear(container);
+      if (container) {
+        clear(container);
+        container.append(h("div", { class: "empty-inline" }, `${error.message} — is the package store enabled on this server?`));
+      }
+    });
+}
+
+function syncStorePublishForm() {
+  const select = $("store-package-select");
+  const newNameField = $("store-new-name-field");
+  const newVendorField = $("store-new-vendor-field");
+  if (!select) return;
+  const isNew = select.value === "__new__";
+  if (newNameField) newNameField.hidden = !isNew;
+  if (newVendorField) newVendorField.hidden = !isNew;
+}
+
+async function storePublish() {
+  const select = $("store-package-select");
+  const version = $("store-version")?.value.trim() || "";
+  const artifactType = $("store-artifact-type")?.value || "deb";
+  const channel = $("store-channel")?.value || "stable";
+  const file = $("store-file")?.files?.[0] || null;
+  const isNew = select && select.value === "__new__";
+  const newName = $("store-new-name")?.value.trim() || "";
+  const newVendor = $("store-new-vendor")?.value.trim() || "";
+  if (!version) {
+    toast("Enter a version.", "error");
+    return;
+  }
+  if (!file) {
+    toast("Choose a file to publish.", "error");
+    return;
+  }
+  if (isNew && (!newName || newName.length < 2)) {
+    toast("Enter a name for the new package.", "error");
+    return;
+  }
+  let slug = select?.value || "";
+  if (isNew) {
+    slug = newName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64) || "package";
+    const exists = state.storePackages.some((pkg) => pkg.slug === slug);
+    if (exists) {
+      toast(`Package slug "${slug}" already exists — pick an existing package instead.`, "error");
+      return;
+    }
+    const form = $("store-publish-form");
+    try {
+      await api("/api/store/packages", {
+        method: "POST",
+        body: { slug, name: newName, vendor: newVendor, description: "", kind: "app", platforms: [] },
+      });
+      toast(`Package ${slug} created.`);
+    } catch (error) {
+      toast(error.message, "error");
+      return;
+    }
+  }
+  const filename = file.name;
+  const headers = {
+    method: "PUT",
+    headers: {
+      "X-Artifact-Type": artifactType,
+      "X-Filename": filename,
+      "X-Channel": channel,
+      "X-CSRF-Token": state.csrf || "",
+    },
+  };
+  const response = await fetch(`/api/store/packages/${slug}/releases/${encodeURIComponent(version)}`, {
+    ...headers,
+    body: file,
+  });
+  if (!response.ok) {
+    let detail = "";
+    try {
+      const data = await response.json();
+      detail = data.detail || "";
+    } catch (_error) {
+      detail = response.statusText;
+    }
+    toast(`Publish failed: ${detail}`, "error");
+    return;
+  }
+  toast(`Release ${version} of ${slug} published.`);
+  const fileInput = $("store-file");
+  if (fileInput) fileInput.value = "";
+  await loadStorePage();
+}
+
+function renderStoreReleases() {
+  const container = $("store-releases");
+  if (!container) return;
+  clear(container);
+  const packages = state.storePackages;
+  if (!packages.length) {
+    container.append(h("div", { class: "empty-inline" }, "No packages yet — publish an artifact below."));
+    return;
+  }
+  for (const pkg of packages) {
+    const releases = storeReleasesFor(pkg.slug);
+    const block = h(
+      "div",
+      { class: "store-release-group" },
+      h("div", { class: "section-toolbar" },
+        h("p", {}, h("strong", {}, pkg.name), " · ", h("span", { class: "form-hint mono" }, pkg.slug)),
+        state.permissions.admin ? null : h("span", { class: "form-hint" }, "Read-only"),
+      ),
+      releases.length
+        ? h("div", { class: "table-wrap" },
+            h("table", { class: "data-table" },
+              h("thead", {}, h("tr", {}, h("th", {}, "Version"), h("th", {}, "Type"), h("th", {}, "Size"), h("th", {}, "Channel"), h("th", {}, "Status"), h("th", {}, ""))),
+              h("tbody", {}, ...releases.map((release) =>
+                h("tr", {},
+                  h("td", {}, release.version),
+                  h("td", {}, release.artifact_type),
+                  h("td", {}, formatBytes(release.size || 0)),
+                  h("td", {}, release.channel || "stable"),
+                  h("td", {}, release.yanked_at
+                    ? h("span", { class: "status-pill warning" }, "yanked")
+                    : h("span", { class: "status-pill neutral" }, "published")),
+                  h("td", {}, state.permissions.admin && !release.yanked_at
+                    ? button("Yank", "button-ghost button-small", async () => {
+                        const reason = window.prompt("Reason for yanking this release?") || "";
+                        if (!reason) return;
+                        try {
+                          await api(`/api/store/releases/${release.id}/yank?reason=${encodeURIComponent(reason)}`, { method: "POST" });
+                          toast("Release yanked.");
+                          await loadStorePage();
+                        } catch (error) {
+                          toast(error.message, "error");
+                        }
+                      })
+                    : h("span", { class: "form-hint" }, release.yanked_at ? "yanked" : "")),
+                ),
+              )),
+            ),
+          )
+        : h("div", { class: "empty-inline" }, "No releases published yet."),
+    );
+    container.append(block);
+  }
 }
 
 function renderUpdatesTabs() {
@@ -10745,6 +11094,12 @@ function wireEvents() {
   $("bulk-profile").addEventListener("change", updateBulkControls);
   $("bulk-profile-apply").addEventListener("click", bulkApplyProfile);
 
+  $("store-package-select")?.addEventListener("change", () => syncStorePublishForm());
+  $("store-publish-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    await storePublish();
+  });
+
   $("wake-target-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
@@ -10958,6 +11313,7 @@ function wireEvents() {
           allow_shell: form.elements.allow_shell.checked,
           allow_power: form.elements.allow_power.checked,
           allow_service: form.elements.allow_service.checked,
+          allow_packages: form.elements.allow_packages.checked,
           allow_discovery: form.elements.allow_discovery.checked,
           docker_enabled: form.elements.docker_enabled.checked,
           allow_docker_exec: form.elements.allow_docker_exec.checked,

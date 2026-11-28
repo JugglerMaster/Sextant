@@ -6,6 +6,22 @@ semantic versioning.
 
 ## [Unreleased]
 
+## [0.8.24] - 2026-11-28
+
+### Added
+
+- Admin-only Store page (nav item): publish new custom artifacts/releases, upload a release with `X-Artifact-Type`/`X-Filename`/`X-Channel` headers, create a package (`POST /api/store/packages`), and yank releases — server-computed SHA-256/size, verification result shown in the publish form.
+- Packages tab: per-rule `enabled` checkbox (skips the rule at sync/drift), per-rule **Apply now** (`POST .../packages/sync?rule=<manager>|<package>`), and pin-mode chips (`pinned`/`latest`/`pinned`).
+- Packages tab: a pending-action badge in the drawer actions, shown as a warning chip when drift exists (click to jump to the Packages tab).
+- Per-agent `allow_packages` checkbox in the remote action policy (agent-edit dialog) persists through the agent PUT payload and is shown on the agent detail drawer.
+- Sync endpoint now accepts a `rule=` filter (`manager|package`, validated) so only the matching rules are queued.
+- Custom rules: `enabled` is honored in both the rule editor (roundtrip) and sync (disabled rules are skipped).
+
+### Fixed
+
+- Custom rules: `set_agent_packages` now persists `enabled` (previously hardcoded `True`) on the custom branch.
+- `replace_package_rules` now stores `enabled` from the rule input (previously always `1`).
+
 ## [0.8.23] - 2026-11-28
 
 ### Added

@@ -8647,7 +8647,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         "kind": kind,
                         "artifact_release_id": release_id,
                         "install_arg": item.install_arg,
-                        "enabled": True,
+                        "enabled": item.enabled,
                     }
                 )
                 continue
@@ -8672,6 +8672,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user: dict[str, Any] = Depends(require_operator),
         database: Database = Depends(get_db),
         config: Settings = Depends(get_settings),
+        rule: str | None = Query(default=None, max_length=128),
     ) -> dict[str, Any]:
         with database.connection() as conn:
             agent = conn.execute("SELECT id FROM agents WHERE id = ?", (agent_id,)).fetchone()
@@ -8685,6 +8686,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ]
         rules = database.list_package_rules(agent_id)
         actions = _package_actions(packages, rules, database, agent_id)
+        if rule:
+            key_parts = rule.split("|", 1)
+            if len(key_parts) == 2 and key_parts[0] in {"apt", "dnf", "winget", "choco", "custom"}:
+                manager, package = key_parts
+                actions = [
+                    action for action in actions
+                    if str(action.get("manager", "")) == manager and str(action.get("package", "")) == package
+                ]
+            else:
+                raise HTTPException(status_code=400, detail="Invalid rule filter (manager|package).")
         if not actions:
             return {"queued": False, "actions": [], "message": "All managed packages are in the desired state."}
         command = queue_command(

@@ -162,3 +162,83 @@ def test_custom_sync_queues_install_with_download_url(client, admin):
     assert actions[0]["action"] == "install"
     assert actions[0]["download_url"].startswith("/api/agent/")
     assert actions[0]["release_sha256"] == release["sha256"]
+
+
+def test_rule_enabled_roundtrip_and_disabled_drift_skipped(client, admin):
+    agent = enroll_agent(admin, token=issue_token(admin))
+    release = _create_package_release(client, admin, "acme-tool", "1.0.0", artifact_type="deb")
+
+    put = client.put(
+        f"/api/agents/{agent['agent_id']}/packages",
+        json=[
+            {
+                "manager": "custom",
+                "package": "acme-tool",
+                "desired_state": "present",
+                "version_spec": "",
+                "kind": "deb",
+                "artifact_release_id": release["id"],
+                "enabled": False,
+            }
+        ],
+        headers=headers(admin),
+    )
+    assert put.status_code == 200, put.text
+    assert put.json()["rules"][0]["enabled"] is False
+
+    _heartbeat_with_inventory(client, agent, admin, "0.9.0", hash="inv-enabled")
+    current = client.get(f"/api/agents/{agent['agent_id']}/packages", headers=headers(admin)).json()
+    assert current["drift"] == []
+
+    put2 = client.put(
+        f"/api/agents/{agent['agent_id']}/packages",
+        json=[
+            {
+                "manager": "custom",
+                "package": "acme-tool",
+                "desired_state": "present",
+                "version_spec": "",
+                "kind": "deb",
+                "artifact_release_id": release["id"],
+                "enabled": True,
+            }
+        ],
+        headers=headers(admin),
+    )
+    assert put2.status_code == 200, put2.text
+    assert put2.json()["rules"][0]["enabled"] is True
+
+    current = client.get(f"/api/agents/{agent['agent_id']}/packages", headers=headers(admin)).json()
+    assert len(current["drift"]) == 1
+
+
+def test_sync_rule_filter_and_validation(client, admin):
+    agent = enroll_agent(admin, token=issue_token(admin))
+    release = _create_package_release(client, admin, "acme-tool", "1.0.0", artifact_type="deb")
+
+    put = _put_custom_rule(client, agent["agent_id"], admin, release["id"])
+    assert put.status_code == 200, put.text
+
+    _heartbeat_with_inventory(client, agent, admin, "0.9.0", hash="inv-sync")
+
+    filtered = client.post(
+        f"/api/agents/{agent['agent_id']}/packages/sync?rule=custom|acme-tool",
+        headers=headers(admin),
+    )
+    assert filtered.status_code == 200, filtered.text
+    assert filtered.json()["queued"] is True
+    assert len(filtered.json()["actions"]) == 1
+
+    other = client.post(
+        f"/api/agents/{agent['agent_id']}/packages/sync?rule=apt|acme-tool",
+        headers=headers(admin),
+    )
+    assert other.status_code == 200, other.text
+    assert other.json()["queued"] is False
+
+    bad = client.post(
+        f"/api/agents/{agent['agent_id']}/packages/sync?rule=plainstring",
+        headers=headers(admin),
+    )
+    assert bad.status_code == 400
+    assert "Invalid rule filter" in bad.text
