@@ -6,6 +6,46 @@ semantic versioning.
 
 ## [Unreleased]
 
+## [0.8.23] - 2026-11-28
+
+### Added
+
+- Custom package management: operator-declared, store-pinned artifacts
+  (`.deb`/`.rpm`/`.sh` on Linux, `.exe`/`.msi`/`.ps1` on Windows) applied
+  through the existing Packages tab and desired-state drift engine via a new
+  `custom` manager.
+  - A `custom` rule pins an exact store release (`artifact_release_id`);
+    `latest` is rejected and the rule stores the release version as
+    `version_spec`.
+  - The artifact bytes are delivered through the authenticated HTTPS channel
+    (`GET /api/agent/{id}/store/releases/{release_id}/download`) and verified
+    by size + SHA-256 before any install; a tampered or truncated download is
+    a hard failure. No external URLs at runtime.
+  - Argv-based install/remove recipes (`apt-get install`, `dnf install`,
+    `bash`, `msiexec`, `powershell.exe`, etc.) — no shell, no pipes.
+    `install_arg` (exe only, `^[A-Za-z0-9+._:~/-]{1,64}$`) is passed as a single
+    argv token.
+  - Custom-installed packages are reported in the same agent heartbeat
+    inventory as apt/winget rows (`manager: "custom"`), so drift detection and
+    the Packages tab work uniformly.
+  - Agent-side bookkeeping via a local `custom-packages.json` state file
+    (0600), included in inventory reporting.
+- Package rule editor in the Packages tab for `custom` rules: kind selector,
+  store-release picker (filters to matching kind, excludes yanked), exe-only
+  install-arg input, and a custom drift-action detail line.
+- Store CLI `store-publish` now accepts `sh` and `ps1` artifacts.
+- Tests: `tests/test_custom_packages.py` (API round-trip, yanked/kind-mismatch
+  rejection, missing-release rejection, `latest` rejection, drift computation,
+  sync queueing) and `tests/test_packages.py` (normalize, argv builders, state
+  file round-trip, installer path).
+
+### Fixed
+
+- Package rules `custom` now re-check the pinned release on both the drift
+  path and the sync path (server-side) so a yanked/missing pinned release
+  cannot reach the agent.
+
+
 ## [0.8.22] - 2026-11-18
 
 ### Added

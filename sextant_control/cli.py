@@ -440,7 +440,7 @@ def build_parser() -> argparse.ArgumentParser:
     publish.add_argument(
         "--artifact-type",
         required=True,
-        choices=["agent-wheel", "deb", "rpm", "msi", "msix", "zip", "exe"],
+        choices=["agent-wheel", "deb", "rpm", "msi", "msix", "zip", "exe", "sh", "ps1"],
     )
     publish.add_argument("--name", default="")
     publish.add_argument("--vendor", default="")

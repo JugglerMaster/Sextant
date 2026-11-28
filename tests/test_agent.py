@@ -32,7 +32,6 @@ from sextant_agent.executor import (
     run_shell,
     truncate_output,
     _is_agent_service_restart,
-    _schedule_agent_restart,
 )
 
 

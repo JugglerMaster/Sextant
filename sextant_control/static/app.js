@@ -3280,6 +3280,19 @@ function renderPackageRules(host, agent, initialRules, drift) {
     { class: "section-toolbar" },
     h("p", {}, drift.length ? `${drift.length} pending action${drift.length === 1 ? "" : "s"}.` : "Rules match the current inventory."),
   );
+  const driftList = drift && drift.length
+    ? h(
+        "div",
+        { class: "callout" },
+        h(
+          "p",
+          {},
+          drift
+            .map((d) => `${d.action} ${d.package} — ${d.manager === "custom" ? "custom " + (d.kind || "deb") : d.manager}${d.version ? ` (${d.version})` : ""}`)
+            .join("; "),
+        ),
+      )
+    : null;
   const form = editable ? packageRuleForm(agent, rules, (updated) => {
     rules = updated;
     draw();
@@ -3303,21 +3316,27 @@ function renderPackageRules(host, agent, initialRules, drift) {
       tableHost.append(h("div", { class: "empty-inline" }, "No desired-state rules. Installed packages are unmanaged."));
       return;
     }
-    const rows = rules.map((rule, index) =>
-      h(
+    const rows = rules.map((rule, index) => {
+      const isCustom = rule.manager === "custom";
+      const stateText = isCustom
+        ? `${rule.desired_state} — ${rule.kind} · ${rule.artifact_release_id || "?"}`
+        : rule.desired_state === "version"
+          ? `version ${rule.version_spec}`
+          : rule.desired_state;
+      return h(
         "tr",
         {},
-        h("td", {}, rule.manager),
+        h("td", {}, isCustom ? `${rule.manager} · ${rule.kind}` : rule.manager),
         h("td", {}, rule.package),
-        h("td", {}, rule.desired_state === "version" ? `version ${rule.version_spec}` : rule.desired_state),
+        h("td", { title: isCustom ? `artifact release ${rule.artifact_release_id}` : "" }, stateText),
         editable
           ? h("td", {}, button("Remove", "button-ghost button-small", () => {
               rules.splice(index, 1);
               draw();
             }))
           : h("td", {}, "—"),
-      ),
-    );
+      );
+    });
     tableHost.append(
       h(
         "table",
@@ -3328,6 +3347,7 @@ function renderPackageRules(host, agent, initialRules, drift) {
     );
   };
   host.append(header);
+  if (driftList) host.append(driftList);
   if (form) host.append(form);
   host.append(tableHost, h("div", { class: "section-toolbar" }, save || h("span", {}, "")));
   draw();
@@ -3337,7 +3357,7 @@ function packageRuleForm(agent, rules, onChange) {
   const manager = h(
     "select",
     {},
-    ...["apt", "dnf", "winget", "choco"].map((name) => h("option", { value: name }, name)),
+    ...["apt", "dnf", "winget", "choco", "custom"].map((name) => h("option", { value: name }, name)),
   );
   const name = h("input", { type: "text", placeholder: "package name", maxlength: "128" });
   const state = h(
@@ -3353,42 +3373,131 @@ function packageRuleForm(agent, rules, onChange) {
     version.disabled = state.value !== "version";
     if (version.disabled) version.value = "";
   });
-  const form = h(
-    "form",
-    { class: "section-toolbar" },
-    h("label", { class: "field" }, h("span", {}, "Manager"), manager),
-    h("label", { class: "field" }, h("span", {}, "Package"), name),
-    h("label", { class: "field" }, h("span", {}, "State"), state),
-    h("label", { class: "field" }, h("span", {}, "Version"), version),
-    button("Add rule", "button-secondary button-small", (event) => {
-      event.preventDefault();
-      const packageName = name.value.trim();
-      if (!packageName) {
-        toast("Enter a package name.", "error");
+  const kind = h(
+    "select",
+    {},
+    ...["deb", "rpm", "sh", "exe", "msi", "ps1"].map((name) => h("option", { value: name }, name)),
+  );
+  const kind_field = h("label", { class: "field", hidden: true }, h("span", {}, "Kind"), kind);
+  const install_arg = h("input", { type: "text", placeholder: "exe arg only (e.g. /silent)", maxlength: "64", disabled: true });
+  const arg_field = h("label", { class: "field", hidden: true }, h("span", {}, "Install arg"), install_arg);
+  const release = h("select", {});
+  const release_hint = h("div", { class: "form-hint", hidden: true }, "Loading releases…");
+  const release_field = h("label", { class: "field", hidden: true }, h("span", {}, "Artifact release"), release, release_hint);
+  const version_field = h("label", { class: "field" }, h("span", {}, "Version"), version);
+
+  const addBtn = button("Add rule", "button-secondary button-small", (event) => {
+    event.preventDefault();
+    const packageName = name.value.trim();
+    if (!packageName) {
+      toast("Enter a package name.", "error");
+      return;
+    }
+    const isCustom = manager.value === "custom";
+    const next = rules.filter((rule) => !(rule.manager === manager.value && rule.package === packageName));
+    if (isCustom) {
+      const releaseId = release.value;
+      if (!releaseId) {
+        toast("Choose an artifact release.", "error");
         return;
       }
+      next.push({
+        manager: "custom",
+        package: packageName,
+        desired_state: "present",
+        version_spec: "",
+        kind: kind.value,
+        artifact_release_id: releaseId,
+        install_arg: kind.value === "exe" ? install_arg.value.trim() : "",
+      });
+    } else {
       if (state.value === "version" && !version.value.trim()) {
         toast("Enter a version for a pinned rule.", "error");
         return;
       }
-      const next = rules.filter((rule) => !(rule.manager === manager.value && rule.package === packageName));
       next.push({
         manager: manager.value,
         package: packageName,
         desired_state: state.value,
         version_spec: state.value === "version" ? version.value.trim() : "",
       });
-      rules.length = 0;
-      rules.push(...next.sort((a, b) => `${a.manager}:${a.package}`.localeCompare(`${b.manager}:${b.package}`)));
-      name.value = "";
-      version.value = "";
-      onChange(rules);
-    }, false),
+    }
+    rules.length = 0;
+    rules.push(...next.sort((a, b) => `${a.manager}:${a.package}`.localeCompare(`${b.manager}:${b.package}`)));
+    name.value = "";
+    version.value = "";
+    kind.value = "deb";
+    release.value = "";
+    install_arg.value = "";
+    onChange(rules);
+  }, false);
+
+  const form = h(
+    "form",
+    { class: "section-toolbar" },
+    h("label", { class: "field" }, h("span", {}, "Manager"), manager),
+    h("label", { class: "field" }, h("span", {}, "Package"), name),
+    h("label", { class: "field" }, h("span", {}, "State"), state),
+    version_field,
+    kind_field,
+    release_field,
+    arg_field,
+    addBtn,
   );
+
+  const refreshReleases = async () => {
+    release.options.length = 0;
+    release_hint.textContent = "Loading releases…";
+    release_hint.hidden = false;
+    const want = kind.value;
+    try {
+      const data = await api("/api/store/packages");
+      const packages = data.packages || [];
+      const found = [];
+      for (const pkg of packages) {
+        const detail = await api(`/api/store/packages/${pkg.slug}`);
+        for (const release of detail.releases || []) {
+          if (release.artifact_type === want && !release.yanked_at) {
+            found.push({ release, package: pkg.name });
+          }
+        }
+      }
+      if (!found.length) {
+        release_hint.textContent = `No ${want} releases found. Publish one in the Store first.`;
+        return;
+      }
+      for (const { release: r, package: pkgName } of found) {
+        release.append(h("option", { value: r.id }, `${pkgName} · ${r.version}`));
+      }
+      release_hint.hidden = true;
+      release.value = found[0].release.id;
+    } catch (error) {
+      release_hint.textContent = "Could not load store releases.";
+    }
+  };
+
+  const layout = () => {
+    const isCustom = manager.value === "custom";
+    state.disabled = isCustom;
+    state.value = "present";
+    version_field.hidden = isCustom;
+    kind_field.hidden = !isCustom;
+    release_field.hidden = !isCustom;
+    arg_field.hidden = !isCustom;
+    install_arg.disabled = !(isCustom && kind.value === "exe");
+    if (isCustom) void refreshReleases();
+  };
+
+  manager.addEventListener("change", () => layout());
+  kind.addEventListener("change", () => {
+    install_arg.disabled = !(manager.value === "custom" && kind.value === "exe");
+    if (manager.value === "custom") void refreshReleases();
+  });
+
   form.setAttribute("data-agent", agent.id);
+  layout();
   return form;
 }
-
 function renderPackageInventory(host, inventory) {
   clear(host);
   if (!inventory.length) {

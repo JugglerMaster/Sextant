@@ -1,6 +1,6 @@
 # Server package store — plan
 
-**Status:** Tier 0 S1 implemented (backend + CLI); S2 partial (per-device store installs are not wired yet). No signatures.
+**Status:** Tier 0 S1 implemented (backend + CLI) and per-device store installs implemented via the `custom` package manager (store-pinned, hash-verified, per-device desired-state; same Packages tab/drift engine). No signatures.
 **Scope:** a self-hosted artifact and application store on the Sextant server for packages that are **not** in apt, dnf, the Windows Store, winget, or Chocolatey — and for hosting **agent self-update** artifacts without publishing to PyPI.
 
 Related: [Package management](PACKAGE_MANAGEMENT.md), [Self-update](SELF_UPDATE.md), [Architecture](ARCHITECTURE.md), [Security](SECURITY.md).
@@ -202,6 +202,27 @@ Tier 1 is an **offline detached signature** over the manifest:
 “Enable Tier 1 for the agent wheel before the store distributes it” means: before the store starts serving agent wheels to agents for self-update, add that signature check to the agent update path. It is the highest-value place for a signature because the agent wheel replaces a process that runs as root/SYSTEM on every endpoint.
 
 We are **not** doing that now. The store and self-update will ship with Tier 0 and keep the manifest fields/verifier hook for a later upgrade. If the agent is stdlib-only, the future verifier can be RSA PKCS#1 v1.5 via `pow`, a pure-Python Ed25519 verifier, or a bundled `cryptography` dependency; that choice is deferred with Tier 1.
+
+### Custom-package delivery (implemented)
+
+Per-device store installs are wired as the `custom` package manager (see [PACKAGE_MANAGEMENT.md](PACKAGE_MANAGEMENT.md) §7a):
+
+- A rule pins a release by `artifact_release_id` (`rel_` + 16 hex chars); `latest` is rejected and the rule stores the release version as `version_spec`.
+- Artifact bytes are downloaded over the authenticated HTTPS channel (`GET /api/agent/{id}/store/releases/{release_id}/download`); the agent re-computes SHA-256 and size before executing anything; a mismatch aborts the install.
+- The server does not hand an external URL to the agent — the artifact path is a server-computed action field; the agent does not fetch arbitrary URLs.
+- Install argv is selected by `artifact_type` (kind):
+  | Type | Install | Remove |
+  |---|---|---|
+  | `deb` | `apt-get install -y <artifact>` | `apt-get remove -y <package>` |
+  | `rpm` | `dnf install -y <artifact>` | `dnf remove -y <package>` |
+  | `sh` | `/bin/bash <artifact>` | `/bin/bash <artifact> --remove` |
+  | `exe` | `<artifact>` (+ optional `install_arg`, exe-only) | unsupported (vendor uninstaller) |
+  | `msi` | `msiexec /i <artifact> /qn /norestart /L*v <log>` | `msiexec /x <artifact> /qn /norestart` |
+  | `ps1` | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <artifact>` | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <artifact> --remove` |
+- `install_arg` is only allowed for `exe` artifacts and must match `^[A-Za-z0-9+._:~/-]{1,64}$` (single argv token).
+- Desired-state package inventory rows are reported as `manager: "custom"` so drift and the Packages tab work uniformly.
+
+---
 
 ### Implementation note
 

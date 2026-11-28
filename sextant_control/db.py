@@ -256,6 +256,9 @@ CREATE TABLE IF NOT EXISTS package_rules (
     package TEXT NOT NULL,
     desired_state TEXT NOT NULL CHECK (desired_state IN ('present', 'absent', 'latest', 'version')),
     version_spec TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT '',
+    artifact_release_id TEXT NOT NULL DEFAULT '',
+    install_arg TEXT NOT NULL DEFAULT '',
     enabled INTEGER NOT NULL DEFAULT 1,
     created_by TEXT NOT NULL,
     created_at TEXT NOT NULL,
@@ -906,6 +909,14 @@ class Database:
         state_columns = columns("package_inventory_state")
         if state_columns and "revision" not in state_columns:
             conn.execute("ALTER TABLE package_inventory_state ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
+
+        rule_columns = columns("package_rules")
+        if rule_columns and "kind" not in rule_columns:
+            conn.execute("ALTER TABLE package_rules ADD COLUMN kind TEXT NOT NULL DEFAULT ''")
+        if rule_columns and "artifact_release_id" not in rule_columns:
+            conn.execute("ALTER TABLE package_rules ADD COLUMN artifact_release_id TEXT NOT NULL DEFAULT ''")
+        if rule_columns and "install_arg" not in rule_columns:
+            conn.execute("ALTER TABLE package_rules ADD COLUMN install_arg TEXT NOT NULL DEFAULT ''")
 
         alert_columns = columns("alert_states")
         if alert_columns:
@@ -2381,8 +2392,9 @@ class Database:
                 conn.execute(
                     """INSERT INTO package_rules
                        (id, agent_id, manager, package, desired_state, version_spec,
+                        kind, artifact_release_id, install_arg,
                         enabled, created_by, created_at, updated_at)
-                       VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)""",
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)""",
                     (
                         "rule_" + secrets.token_hex(8),
                         agent_id,
@@ -2390,6 +2402,9 @@ class Database:
                         str(rule["package"]),
                         str(rule["desired_state"]),
                         str(rule.get("version_spec", ""))[:128],
+                        str(rule.get("kind", ""))[:20],
+                        str(rule.get("artifact_release_id", ""))[:64],
+                        str(rule.get("install_arg", ""))[:64],
                         actor,
                         now,
                         now,

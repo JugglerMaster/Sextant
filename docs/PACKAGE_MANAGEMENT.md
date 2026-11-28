@@ -1,6 +1,6 @@
 # Package management — plan
 
-**Status:** P0 implemented (read-only apt/winget inventory) and P1 partially implemented (per-device apt/dnf/winget/choco desired-state API, batched package jobs, and a device Packages tab with inventory filtering, heartbeat/inventory age, and a desired-state rule editor). Group assignment, table pagination/virtualization, and store installs are pending.
+**Status:** P0 implemented (read-only apt/winget inventory) and P1 implemented (per-device apt/dnf/winget/choco desired-state API, batched package jobs, and a device Packages tab with inventory filtering, heartbeat/inventory age, and a desired-state rule editor — including the custom-package manager). Store installs for custom artifacts are implemented (hash-verified, store-pinned); group assignment and table pagination are pending.
 **Scope:** per-device, desired-state management of operating-system applications for Linux and Windows, using native package managers where possible and a self-hosted store for everything else.
 
 Related: [Package store](PACKAGE_STORE.md), [Self-update](SELF_UPDATE.md), [Agents](AGENTS.md), [Security](SECURITY.md), [Roadmap](ROADMAP.md).
@@ -70,7 +70,7 @@ Version pinning is deliberately simple. Use exact manager-native versions (`pkg=
 | `flatpak` | Linux | `flatpak list` | `flatpak install -y` | `flatpak uninstall -y` | Optional; desktop apps |
 | `winget` | Windows | `winget list` / `winget export` | `winget install --id X --exact --silent --scope machine` | `winget uninstall` | Built into modern Windows; see §11 |
 | `choco` | Windows | `choco list --local-only` | `choco install -y pkg [--version=]` | `choco uninstall -y` | Optional; CLI is Apache-2.0, community repo free; commercial features licensed |
-| `store` | Both | Store database | Native installer or declarative recipe (planned) | Same | Self-hosted artifacts; [PACKAGE_STORE.md](PACKAGE_STORE.md); install wiring pending |
+| `store` | Both | Store database | Hash-verified installer recipe (`exe`/`msi`/`ps1` on Windows, `.deb`/`.rpm`/`.sh` on Linux) | Same | Self-hosted artifacts; [PACKAGE_STORE.md](PACKAGE_STORE.md); install wiring is implemented via the `custom` manager |
 
 Do not mix managers for the same package unless explicitly configured. A package ID is always `(manager, name)`.
 
@@ -209,6 +209,38 @@ Validation is server-side and agent-side. The agent checks `allow_packages` befo
 
 ---
 
+## 7a. Custom packages — operator-declared artifacts (implemented)
+
+Custom package rules pin an operator-declared artifact from the self-hosted store to a per-device release (exact `version`), with an **argv-based install/remove recipe** selected by artifact kind. The artifact bytes are delivered through the authenticated HTTPS download path (`GET /api/agent/{id}/store/releases/{release_id}/download`) and hash-verified before execution; the server does not hand an external URL to the agent.
+
+Artifact kinds (`.deb`, `.rpm`, `.sh` on Linux; `.exe`, `.msi`, `.ps1` on Windows) are persisted as `kind` on the rule:
+
+| Kind | Install argv (Linux) | Install argv (Windows) | Remove argv |
+|---|---|---|---|
+| `deb` (.deb) | `apt-get install -y <artifact>` | — | `apt-get remove -y <package>` |
+| `rpm` (.rpm) | `dnf install -y <artifact>` | — | `dnf remove -y <package>` |
+| `sh` (.sh) | `/bin/bash <artifact>` | — | `/bin/bash <artifact> --remove` |
+| `exe` (.exe) | — | `<artifact>` (+ `/silent`-style `install_arg` when set) | **not supported** (vendor uninstaller) |
+| `msi` (.msi) | — | `msiexec /i <artifact> /qn /norestart /L*v <log>` | `msiexec /x <artifact> /qn /norestart` |
+| `ps1` (.ps1) | — | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <artifact>` | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <artifact> --remove` |
+
+**Rules pinned to an exact release; `latest` is rejected.** The rule stores `manager="custom"`, `kind`, `artifact_release_id`, optional `install_arg` (exe only), and the release version as `version_spec`.
+
+**Validation (server-side, before sync):**
+
+- `artifact_release_id` is required (400 otherwise); the release must exist in the store and not be yanked.
+- The release `artifact_type` must match the declared `kind`.
+- `install_arg` is only allowed for exe artifacts, and must match `^[A-Za-z0-9+._:~/-]{1,64}$` (it is passed as a single argv token, never via shell).
+- The kind must match the platform expectation, and no shell execution is ever used.
+
+**Agent side:** the agent downloads the artifact (size + SHA-256 verified), runs the argv recipe with `run_capture`, and marks the package as installed in a local state file (`custom-packages.json`, `0600`) for inventory reporting. The hash is checked before any install — a tampered or truncated download is a hard failure that never reaches the recipe. The agent also performs a server-side re-check of the artifact metadata and refuses to install if the download fails or the digest doesn't match.
+
+**Inventory:** custom-installed packages are reported in the same heartbeat inventory as apt/winget rows (`manager: "custom"`), so drift detection and the Packages tab work uniformly.
+
+**Non-goals for custom packages (v1):** arbitrary scripts on Windows (only queryable `.ps1` with `-File`), packages from external URLs (store-pinned only), signature verification against a trusted key (hash pinning on the store holds the same guarantee), and group/tag assignment (phase 2).
+
+---
+
 ## 8. Agent implementation
 
 New module: `sextant_agent/packages.py` (stdlib only).
@@ -337,7 +369,7 @@ Windows AD is **not required**. For a Linux-first fleet, static groups or Samba 
 The `store` manager covers apps that are not in apt, the Windows Store, winget, or Chocolatey: vendor `.deb`/`.rpm`/`.msi`/`.msix` packages, internal tools, and the agent itself.
 
 - Artifacts are uploaded by admins, content-addressed by SHA-256, hash-verified, and served only to assigned agents.
-- Installation uses native installers (`dpkg -i`, `rpm -U`, `msiexec /i /qn`, `Add-AppxPackage`) or a declarative recipe.
+- Installation uses native installers (`apt-get install ./file.deb`, `dnf install ./file.rpm`, `msiexec /i /qn`, `Add-AppxPackage`) or a declarative recipe.
 - The same desired-state model applies: `present`, `absent`, `version:<pin>`.
 - The store is also the recommended host for agent self-update artifacts, so the project does not need PyPI. See [PACKAGE_STORE.md](PACKAGE_STORE.md) and [SELF_UPDATE.md](SELF_UPDATE.md).
 

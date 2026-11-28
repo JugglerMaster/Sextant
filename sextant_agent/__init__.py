@@ -1,3 +1,3 @@
 """Cross-platform agent for Sextant."""
 
-__version__ = "0.8.22"
+__version__ = "0.8.23"

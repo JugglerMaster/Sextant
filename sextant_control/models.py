@@ -94,11 +94,17 @@ class StorePackageIn(BaseModel):
     platforms: list[str] = Field(default_factory=list, max_length=8)
 
 
+CUSTOM_PACKAGE_KINDS = {"deb", "rpm", "sh", "exe", "msi", "ps1"}
+
+
 class PackageRuleIn(BaseModel):
-    manager: Literal["apt", "dnf", "winget", "choco"]
+    manager: Literal["apt", "dnf", "winget", "choco", "custom"]
     package: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9+._:@-]{0,127}$")
     desired_state: Literal["present", "absent", "latest", "version"]
     version_spec: str = Field(default="", max_length=128)
+    kind: str = Field(default="", max_length=16)
+    artifact_release_id: str = Field(default="", max_length=64)
+    install_arg: str = Field(default="", max_length=64)
 
 
 class AgentEnrollIn(BaseModel):

@@ -181,6 +181,7 @@ from .views import (
     heartbeat_seconds_from_row,
     role_at_least,
     session_to_dict,
+    CUSTOM_KINDS as PACKAGE_KINDS,
     store_package_to_dict,
     store_release_to_dict,
     telemetry_sample_to_dict,
@@ -7797,7 +7798,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # ---- Package store (Tier 0) ---------------------------------------
 
-    STORE_ARTIFACT_TYPES = {"agent-wheel", "deb", "rpm", "msi", "msix", "zip", "exe"}
+    STORE_ARTIFACT_TYPES = {
+        "agent-wheel", "deb", "rpm", "msi", "msix", "zip", "exe", "sh", "ps1",
+    }
     VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")
 
     @app.get("/api/store/packages")
@@ -8598,17 +8601,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             "inventory": packages,
             "managers": managers,
-            "rules": [
-                {
-                    "manager": row["manager"],
-                    "package": row["package"],
-                    "desired_state": row["desired_state"],
-                    "version_spec": row["version_spec"],
-                    "enabled": bool(row["enabled"]),
-                }
-                for row in rules
-            ],
-            "drift": _package_actions(packages, rules),
+            "rules": [_rule_to_dict(row) for row in rules],
+            "drift": _package_actions(packages, rules, database, agent_id),
         }
 
     @app.put("/api/agents/{agent_id}/packages")
@@ -8626,6 +8620,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Agent not found.")
         rules: list[dict[str, Any]] = []
         for item in payload:
+            if item.manager == "custom":
+                release_id = item.artifact_release_id.strip()
+                if not release_id:
+                    raise HTTPException(status_code=400, detail="custom rules require artifact_release_id.")
+                kind = item.kind.strip().lower()
+                if kind not in PACKAGE_KINDS:
+                    raise HTTPException(status_code=400, detail=f"unsupported custom kind: {kind!r}")
+                if item.desired_state == "latest" or item.version_spec.lower() == "latest":
+                    raise HTTPException(status_code=400, detail="custom rules are pinned to an exact artifact release; latest is not supported.")
+                release = database.get_store_release(release_id)
+                if release is None or release["yanked_at"]:
+                    raise HTTPException(status_code=400, detail="Unknown or yanked artifact release.")
+                if release["artifact_type"] != kind:
+                    raise HTTPException(status_code=400, detail="artifact type does not match the declared kind.")
+                if kind != "exe" and item.install_arg:
+                    raise HTTPException(status_code=400, detail="install_arg is only supported for exe artifacts.")
+                if item.install_arg and not re.match(r"^[A-Za-z0-9+._:~/-]{1,64}$", item.install_arg):
+                    raise HTTPException(status_code=400, detail="invalid install_arg.")
+                rules.append(
+                    {
+                        "manager": "custom",
+                        "package": item.package,
+                        "desired_state": item.desired_state,
+                        "version_spec": str(release["version"]),
+                        "kind": kind,
+                        "artifact_release_id": release_id,
+                        "install_arg": item.install_arg,
+                        "enabled": True,
+                    }
+                )
+                continue
             if item.desired_state == "version" and not item.version_spec:
                 raise HTTPException(status_code=400, detail="version state requires version_spec.")
             rules.append(item.model_dump())
@@ -8658,7 +8683,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             for row in inventory
             if row["package"] != "__manager__"
         ]
-        actions = _package_actions(packages, database.list_package_rules(agent_id))
+        rules = database.list_package_rules(agent_id)
+        actions = _package_actions(packages, rules, database, agent_id)
         if not actions:
             return {"queued": False, "actions": [], "message": "All managed packages are in the desired state."}
         command = queue_command(
@@ -9980,9 +10006,29 @@ def _run_remote_install_job(
     )
 
 
-def _package_actions(packages: list[dict[str, Any]], rules: list[Any]) -> list[dict[str, str]]:
-    installed = {(row["manager"], row["package"]): row.get("version", "") for row in packages}
-    actions: list[dict[str, str]] = []
+def _rule_to_dict(rule: Any) -> dict[str, Any]:
+    return {
+        "manager": str(rule["manager"]),
+        "package": str(rule["package"]),
+        "desired_state": str(rule["desired_state"]),
+        "version_spec": str(rule["version_spec"]),
+        "enabled": bool(rule["enabled"]),
+        "kind": str(rule["kind"] or ""),
+        "artifact_release_id": str(rule["artifact_release_id"] or ""),
+        "install_arg": str(rule["install_arg"] or ""),
+    }
+
+
+def _package_actions(
+    packages: list[dict[str, Any]],
+    rules: list[Any],
+    database: Database,
+    agent_id: str = "",
+) -> list[dict[str, Any]]:
+    installed = {
+        (str(row["manager"]), str(row["package"])): str(row.get("version", "")) for row in packages
+    }
+    actions: list[dict[str, Any]] = []
     for rule in rules:
         if not bool(rule["enabled"]):
             continue
@@ -9992,6 +10038,42 @@ def _package_actions(packages: list[dict[str, Any]], rules: list[Any]) -> list[d
         version = str(rule["version_spec"] or "")
         current = installed.get((manager, package))
         action = ""
+        if manager == "custom":
+            # Custom package rules pin a specific store release; "latest" is not
+            # supported because the artifact is pinned to that release.
+            release_id = str(rule["artifact_release_id"] or "")
+            release = database.get_store_release(release_id) if release_id else None
+            if release is None or release["yanked_at"]:
+                continue
+            release_version = str(release["version"])
+            if state == "absent":
+                if current:
+                    action = "remove"
+            else:
+                if current != release_version:
+                    action = "install"
+            if not action:
+                continue
+            item = {
+                "manager": "custom",
+                "action": action,
+                "package": package,
+                "kind": str(rule["kind"]),
+                "release_id": release_id,
+                "install_arg": str(rule["install_arg"]),
+                "version": release_version,
+                "release_version": release_version,
+            }
+            if agent_id and (action == "install" or str(rule.get("kind", "")) in {"sh", "ps1", "msi"}):
+                item["download_url"] = (
+                    f"/api/agent/{agent_id}/store/releases/{release_id}/download"
+                )
+                item["release_sha256"] = str(release["sha256"])
+                item["release_size"] = int(release["size"])
+            actions.append(item)
+            if len(actions) >= 25:
+                break
+            continue
         if state == "absent":
             if current:
                 action = "remove"

@@ -12,8 +12,10 @@ from .db import dumps, loads, parse_iso
 SERVICE_NAME_RE = re.compile(r"^[A-Za-z0-9_.@:+][A-Za-z0-9_.@:+ -]{0,254}$")
 PACKAGE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+._:@-]{0,127}$")
 PACKAGE_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+._:~-]{0,127}$")
-PACKAGE_MANAGERS = {"apt", "dnf", "winget", "choco"}
+PACKAGE_MANAGERS = {"apt", "dnf", "winget", "choco", "custom"}
 PACKAGE_ACTIONS = {"install", "remove", "upgrade"}
+CUSTOM_KINDS = {"deb", "rpm", "sh", "exe", "msi", "ps1"}
+CUSTOM_INSTALL_ARG_RE = re.compile(r"^[A-Za-z0-9+._:~/-]{1,64}$")
 SHELL_VALUES = {"bash", "powershell", "cmd"}
 POWER_ACTIONS = {"shutdown", "reboot", "cancel"}
 SERVICE_ACTIONS = {"start", "stop", "restart", "enable", "disable", "status"}
@@ -227,7 +229,36 @@ def validate_command_args(kind: str, args: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError("invalid package name")
             if version and not PACKAGE_VERSION_RE.match(version):
                 raise ValueError("invalid package version")
-            normalized.append({"manager": manager, "action": action, "package": package, "version": version})
+            item_out = {"manager": manager, "action": action, "package": package, "version": version}
+            if manager == "custom":
+                install_arg = str(item.get("install_arg") or "").strip()
+                if install_arg and not CUSTOM_INSTALL_ARG_RE.match(install_arg):
+                    raise ValueError("invalid install_arg")
+                item_out["install_arg"] = install_arg
+                kind = str(item.get("kind") or "").lower()
+                if kind not in CUSTOM_KINDS:
+                    raise ValueError("invalid custom kind")
+                item_out["kind"] = kind
+                release_id = str(item.get("release_id") or "").strip()
+                if not re.match(r"^rel_[A-Za-z0-9]{16}$", release_id):
+                    raise ValueError("invalid release_id")
+                item_out["release_id"] = release_id
+                download_url = str(item.get("download_url") or "").strip()
+                if not download_url or not re.match(
+                    r"^/api/agent/[A-Za-z0-9_-]+/store/releases/rel_[A-Za-z0-9]{16}/download$",
+                    download_url,
+                ):
+                    raise ValueError("invalid download_url")
+                item_out["download_url"] = download_url
+                release_sha256 = str(item.get("release_sha256") or "").strip().lower()
+                if len(release_sha256) != 64:
+                    raise ValueError("invalid release_sha256")
+                item_out["release_sha256"] = release_sha256
+                release_size = int(item.get("release_size") or 0)
+                if release_size < 1 or release_size > 4 * 1024 * 1024 * 1024:
+                    raise ValueError("invalid release size")
+                item_out["release_size"] = release_size
+            normalized.append(item_out)
         return {"actions": normalized}
 
     raise ValueError("unsupported command kind")
