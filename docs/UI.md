@@ -20,6 +20,7 @@ D6 adds an admin-only **Import** panel (format, file/paste, preview counts, conf
 - **Compose Files** (D3/D5) — stack list, admin flat-file editor with compose.yaml/.env/override files, immutable revision history, multi-host deploy picker (up to 20 hosts with per-host results), deployment history/logs with down/restart/pull, and admin storage settings showing whether the path is fixed by environment. Operators can deploy but cannot edit or read `.env`; viewers are metadata-only.
 - **Container console** (D4) — operator Console action on running containers, setup for shell/user/workdir, warning banner, ANSI-cleaned terminal output, keystroke forwarding and input row, paste/copy, resize, idle countdown, explicit close confirmation, focus return, and mobile layout. No transcript is retained.
 - **Packages** — inventory with interactive table, **desired-state rule editor** (admin), drift summary, Sync now.
+- **Notifications** — admin-only page with a status banner (enablement, interval, last tick/send, failure counts), a Send test action, a Retry failed action, a delivery log with status pills, and a Refresh button.
 - **Profiles** — create/edit/reset/delete profiles, modules, action gates, cadences, tag assignments.
 - **Remote install** — Linux key-based SSH and Windows WinRM-over-HTTPS install jobs with OS-aware prerequisite test, one-time password field (Windows), install/log/history, and admin-only access.
 - **Wake targets**, **Users**, **Audit**, **Security**.

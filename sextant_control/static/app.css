@@ -1280,3 +1280,26 @@ button.status-pill { cursor: pointer; font-size: 9px; font-weight: 750; }
 
 /* hidden attribute must work regardless of display rules */
 [hidden] { display: none !important; }
+
+/* Notifications page (Telegram alerts) */
+.notify-status-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.notify-status-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel-gradient);
+}
+.notify-status-tile .label { color: var(--text-dim); font-size: 9.5px; font-weight: 700; letter-spacing: 0.4px; text-transform: uppercase; }
+.notify-status-tile .value { color: var(--text); font-size: 12px; font-weight: 650; }
+.notify-status-tile .value.mono { font-size: 11px; }
+.notify-counts { display: flex; gap: 8px; flex-wrap: wrap; }
+.notify-error { color: var(--alert-danger-text); font-size: 10.5px; margin-top: 8px; }
+.notify-log-actions { margin: 0; display: flex; gap: 8px; align-items: center; }

@@ -6,6 +6,15 @@ semantic versioning.
 
 ## [Unreleased]
 
+## [0.8.25] - 2026-11-28
+
+### Added
+
+- Admin-only **Notifications** page (nav item, ADMIN_PAGES): a status banner
+  (enablement, interval, last tick/send, delivery counts), a **Send test**
+  action, a **Retry failed** action, a delivery log with status pills
+  (status, attempts, error, time), and a Refresh button.
+
 ## [0.8.24] - 2026-11-28
 
 ### Added

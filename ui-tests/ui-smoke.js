@@ -907,6 +907,65 @@ const responses = {
       ],
     },
   },
+  "/api/notifications/status": {
+    status: 200,
+    body: {
+      enabled: true,
+      configured: true,
+      telegram: {
+        enabled: true,
+        chat_id: "***5678",
+        thread_id: "",
+        events: ["offline", "disk"],
+        min_severity: "warning",
+        recovery: true,
+      },
+      interval_seconds: 20,
+      last_tick_at: "2026-11-06T08:00:00Z",
+      last_sent_at: "2026-11-06T08:01:00Z",
+      last_error: "",
+      counts: { pending: 1, sent: 2, failed: 1 },
+    },
+  },
+  "/api/notifications/log": {
+    status: 200,
+    body: {
+      notifications: [
+        {
+          id: 2,
+          at: "2026-11-06T08:02:00Z",
+          event_key: "offline:agt_demo",
+          kind: "offline",
+          severity: "critical",
+          agent_id: "agt_demo",
+          title: "Studio PC went offline",
+          body: "",
+          url: "",
+          status: "failed",
+          attempts: 3,
+          next_attempt_at: null,
+          sent_at: null,
+          error: "Telegram rejected the message",
+        },
+        {
+          id: 1,
+          at: "2026-11-06T08:00:00Z",
+          event_key: "alert.raised:agt_demo:inc_disk",
+          kind: "disk",
+          severity: "critical",
+          agent_id: "agt_demo",
+          title: "Studio PC: disk / is 94% full",
+          body: "Disk / is 94.2% full",
+          url: "",
+          status: "sent",
+          attempts: 1,
+          next_attempt_at: null,
+          sent_at: "2026-11-06T08:00:03Z",
+          error: "",
+        },
+      ],
+    },
+  },
   "/api/store/packages/sextant-agent": {
     status: 200,
     body: {
@@ -936,7 +995,11 @@ window.fetch = async (path, options = {}) => {
   window.__requests = window.__requests || [];
   window.__requests.push({ path: key, url, method, body });
   let response;
-  if (method === "POST" && key === "/api/agents/bulk") {
+  if (method === "POST" && key === "/api/notifications/test") {
+    response = { status: 200, body: { sent: true, at: "2026-11-06T08:05:00Z" } };
+  } else if (method === "POST" && key === "/api/notifications/retry") {
+    response = { status: 200, body: { retried: 1 } };
+  } else if (method === "POST" && key === "/api/agents/bulk") {
     const ids = Array.isArray(body?.agent_ids) ? body.agent_ids : [];
     const action = body?.action || "refresh";
     const status = action === "wake" ? "sent" : action === "profile_apply" ? "updated" : "queued";
@@ -3306,6 +3369,39 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     throw new Error("updates panel did not show restart instructions after rollback");
   }
 
+  window.document.querySelector('[data-page="notifications"]').dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+  await sleep(140);
+  if (window.document.getElementById("page-notifications").hidden) throw new Error("Notifications page did not open");
+  const statusTiles = window.document.querySelectorAll("#notify-status-host .notify-status-tile");
+  if (!statusTiles.length) throw new Error("Notification status tiles did not render");
+  if (!window.document.getElementById("notify-status-host").textContent.includes("enabled")) {
+    throw new Error("Notification status did not render the enabled pill");
+  }
+  const logEmpty = window.document.getElementById("notify-log-host");
+  if (!logEmpty.textContent.includes("Studio PC went offline") || !logEmpty.textContent.includes("Disk / is")) {
+    throw new Error("Notification log rows did not render");
+  }
+  if (!logEmpty.textContent.includes("disk")) throw new Error("Notification log missing the disk alert");
+  if (!window.document.getElementById("notify-counts").textContent.includes("1 failed")) {
+    throw new Error("Notification counts did not render");
+  }
+  const testButton = window.document.getElementById("notify-test-btn");
+  const retryButton = window.document.getElementById("notify-retry-btn");
+  if (testButton.disabled || retryButton.disabled) throw new Error("Notification actions should be enabled for a configured outbox");
+  testButton.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+  await sleep(40);
+  if (!window.__requests.some((request) => request.method === "POST" && request.path === "/api/notifications/test")) {
+    throw new Error("Send test did not call the notifications test endpoint");
+  }
+  retryButton.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+  await sleep(40);
+  if (!window.__requests.some((request) => request.method === "POST" && request.path === "/api/notifications/retry")) {
+    throw new Error("Retry failed did not call the notifications retry endpoint");
+  }
+  if (!window.document.getElementById("toast-region").textContent.includes("Re-queued")) {
+    throw new Error("Retry failed toast did not render");
+  }
+
   window.document.querySelector('[data-page="settings"]').dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
   await sleep(120);
   if (window.document.getElementById("page-settings").hidden) throw new Error("Settings page did not open");
@@ -3575,7 +3671,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   if (!reconnectedSource.closed) throw new Error("SSE stream stayed open after logout");
 
   if (errors.length) throw new Error(`browser errors: ${errors.join(" | ")}`);
-  console.log("UI_DOM_OK: login, SSE live dashboard with polling fallback, update banner/Check now/Update now/hash-disabled state, admin Updates panel with Check now/Update now/Rollback/restart instructions, bulk power/service/profile actions, saved views, theme toggle, command palette, drawer with wake action, services filters, GPU processes, remote terminal, paginated history search/filter/paging/export, trends charts including empty-range placeholder, timeline, Docker Hosts list/detail/refresh/empty/auto-refresh plus drift badges, inspect/logs/exec/console/clone/remove/cleanup/offline states, Compose Files list/editor/revisions/multi-host deploy/per-host summary/deployment history, Discovery summary/filters/exposure/conflicts/segments/table/drawer/edit/verify/promotion commands/token clearing/import preview/history/integration settings/secret redaction/SNMP fixture-only/server-and-agent scan source/start/cancel/relay-disabled/disabled/unacknowledged states, Windows remote-install WinRM/password states, policy/user search/session dialogs");
+  console.log("UI_DOM_OK: login, SSE live dashboard with polling fallback, update banner/Check now/Update now/hash-disabled state, admin Updates panel with Check now/Update now/Rollback/restart instructions, bulk power/service/profile actions, saved views, theme toggle, command palette, drawer with wake action, services filters, GPU processes, remote terminal, paginated history search/filter/paging/export, trends charts including empty-range placeholder, timeline, Docker Hosts list/detail/refresh/empty/auto-refresh plus drift badges, inspect/logs/exec/console/clone/remove/cleanup/offline states, Compose Files list/editor/revisions/multi-host deploy/per-host summary/deployment history, Discovery summary/filters/exposure/conflicts/segments/table/drawer/edit/verify/promotion commands/token clearing/import preview/history/integration settings/secret redaction/SNMP fixture-only/server-and-agent scan source/start/cancel/relay-disabled/disabled/unacknowledged states, Windows remote-install WinRM/password states, Notifications page with status/counts/log/test/retry, policy/user search/session dialogs");
   window.close();
 })().catch((error) => {
   console.error(error.stack || error.message);

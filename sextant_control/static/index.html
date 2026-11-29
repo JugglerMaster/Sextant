@@ -125,6 +125,10 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7l8-3 8 3-8 3-8-3z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M5 9.5v9l7 3.5 7-3.5v-9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M12 13v8" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
           <span>Store</span>
         </button>
+        <button class="nav-item nav-admin" data-page="notifications" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0-6 6v3.5l-1.5 1.8a.6.6 0 0 0 .3.95h11.2a.6.6 0 0 0 .3-.95L18 12.5V9a6 6 0 0 0-6-6z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M9.5 18.5a2.5 2.5 0 0 0 5 0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          <span>Notifications</span>
+        </button>
         <button class="nav-item" data-page="security" type="button">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.6-2.8 8-7 10-4.2-2-7-5.4-7-10V6z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M9 12l2 2 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span>Security</span>
@@ -830,6 +834,24 @@
           </form>
           <div id="store-releases" class="table-wrap"></div>
           <p class="form-error" id="store-error" role="alert"></p>
+        </article>
+      </section>
+
+      <section class="page" id="page-notifications" hidden>
+        <article class="panel">
+          <div class="panel-head">
+            <div><p class="eyebrow">Notifications</p><h2>Telegram alerts</h2></div>
+            <div class="notify-log-actions">
+              <button class="button button-secondary button-small" id="notify-test-btn" type="button">Send test</button>
+              <button class="button button-ghost button-small" id="notify-retry-btn" type="button">Retry failed</button>
+            </div>
+          </div>
+          <p class="form-hint">The background evaluator reconciles disk, memory, GPU-temperature, and watched-service conditions for every agent and delivers one Telegram alert per incident. Delivery is retried with backoff and is never re-sent for incidents already delivered. The bot token is never shown here. Admin role required.</p>
+          <div id="notify-status-host"></div>
+          <div class="notify-counts" id="notify-counts"></div>
+          <div class="panel-head panel-head-spaced" id="notify-log-header"><div><p class="eyebrow">History</p><h3>Recent deliveries</h3></div><button class="button button-secondary button-small" id="notify-refresh-btn" type="button">Refresh</button></div>
+          <div id="notify-log-host" class="table-wrap"></div>
+          <p class="form-error" id="notify-error" role="alert"></p>
         </article>
       </section>
 

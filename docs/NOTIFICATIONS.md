@@ -46,7 +46,9 @@ sextant notify-log --limit 20
 
 Admin API: `GET /api/notifications/status`, `GET /api/notifications/log`, `POST /api/notifications/test`, `POST /api/notifications/retry`. The token is never returned.
 
-Not implemented yet: the Notifications settings page, editable rules/thresholds, quiet hours, per-tag/agent scoping, ntfy/webhook/email/push channels, Docker container events, and command/security events. The rest of this document is the design for those pieces.
+**UI:** an admin-only Notifications page (nav item, ADMIN_PAGES) renders the status banner (enablement, interval, last tick/send, delivery counts), the recent delivery log with status pills, a **Send test** action, a **Retry failed** action, and a Refresh button. Secrets are never rendered.
+
+Not implemented yet: editable rules/thresholds and quiet hours UI, per-tag/agent scoping, ntfy/webhook/email/push channels, Docker container events, and command/security events. The Notifications settings page and the rest of this document are the design for those pieces.
 
 ---
 

@@ -30,6 +30,9 @@ const state = {
   dockerHosts: [],
   storePackages: [],
   storeReleases: {},
+  notificationStatus: null,
+  notificationLog: [],
+  notificationsBusy: false,
   packagesDrift: {},
   dockerHostId: null,
   dockerHostDetail: null,
@@ -131,7 +134,7 @@ const HISTORY_PAGE_SIZES = [25, 50, 100];
 const HISTORY_STATUS_FILTERS = ["all", "queued", "dispatched", "succeeded", "failed", "cancelled"];
 const HISTORY_SEARCH_DELAY = 300;
 const FLEET_STATUS_VALUES = ["all", "online", "offline", "alerts"];
-const ADMIN_PAGES = ["enroll", "audit", "users", "profiles", "remote-install", "updates", "store"];
+const ADMIN_PAGES = ["enroll", "audit", "users", "profiles", "remote-install", "updates", "store", "notifications"];
 const THEME_KEY = "sextant.theme";
 const PAGE_META = {
   overview: ["Fleet", "Live machines and health at a glance."],
@@ -146,6 +149,7 @@ const PAGE_META = {
   "remote-install": ["Remote install", "Install a Linux agent over key-based SSH."],
   updates: ["Updates", "Server release checks, self-update, and rollback."],
   store: ["Store", "Publish and manage artifacts for the custom package manager."],
+  notifications: ["Notifications", "Telegram alerts, delivery log, and recovery."],
   security: ["Security", "Session, identity provider, and account settings."],
   settings: ["Settings", "Your profile, server, directory, and discovery SSH settings."],
 };
@@ -1406,6 +1410,7 @@ function navigate(page, load = true) {
   if (page === "profiles") loadProfiles();
   if (page === "remote-install") loadRemoteInstall();
   if (page === "store") loadStorePage();
+  if (page === "notifications") loadNotificationsPage();
   if (page === "updates") {
     renderUpdatesTabs();
     renderUpdatesPanel();
@@ -7699,6 +7704,158 @@ function renderStoreReleases() {
   }
 }
 
+function notifyStatusTiles(status) {
+  const configured = status.configured;
+  const enabled = status.enabled;
+  const counts = status.counts || {};
+  const telegram = status.telegram || {};
+  const tiles = [];
+
+  const telegramValue = configured
+    ? (enabled ? "enabled" : "configured, paused")
+    : "not configured";
+  const telegramPill = configured
+    ? (enabled ? "status-pill online" : "status-pill neutral")
+    : "status-pill offline";
+
+  tiles.push(h("div", { class: "notify-status-tile" },
+    h("span", { class: "label" }, "Telegram"),
+    h("span", { class: "value" }, h("span", { class: telegramPill }, telegramValue)),
+  ));
+
+  tiles.push(h("div", { class: "notify-status-tile" },
+    h("span", { class: "label" }, "Evaluation"),
+    h("span", { class: "value mono" }, `every ${status.interval_seconds || "—"}s`),
+    status.last_tick_at ? h("span", { class: "form-hint" }, `last tick ${relativeTime(status.last_tick_at)}`) : null,
+  ));
+
+  tiles.push(h("div", { class: "notify-status-tile" },
+    h("span", { class: "label" }, "Delivery"),
+    h("span", { class: "value mono" }, `${counts.pending || 0} pending · ${counts.sent || 0} sent · ${counts.failed || 0} failed`),
+    status.last_sent_at ? h("span", { class: "form-hint" }, `last sent ${relativeTime(status.last_sent_at)}`) : null,
+  ));
+
+  tiles.push(h("div", { class: "notify-status-tile" },
+    h("span", { class: "label" }, "Configuration"),
+    h("span", { class: "value" }, telegram.chat_id ? `chat ${telegram.chat_id}` : "no chat id"),
+    h("span", { class: "form-hint" }, `events: ${(telegram.events || []).join(", ") || "—"}`),
+  ));
+
+  return tiles;
+}
+
+function renderNotificationsStatus(status) {
+  const host = $("notify-status-host");
+  const error = $("notify-error");
+  if (!host) return;
+  clear(host);
+  const grid = h("div", { class: "notify-status-grid" }, ...notifyStatusTiles(status));
+  host.append(grid);
+  if (error) setText("notify-error", "");
+  if (status.last_error) {
+    setText("notify-error", `Last error: ${status.last_error}`);
+  }
+}
+
+function notificationStatusPill(status) {
+  const text = status === "sent" ? "sent" : status === "failed" ? "failed" : status === "pending" ? "pending" : status || "pending";
+  const cls = status === "sent" ? "status-pill online" : status === "failed" ? "status-pill critical" : "status-pill neutral";
+  return h("span", { class: cls }, text);
+}
+
+function renderNotificationLog(log) {
+  const host = $("notify-log-host");
+  const countsEl = $("notify-counts");
+  if (!host) return;
+  clear(host);
+  if (countsEl) clear(countsEl);
+  if (!log.length) {
+    host.append(h("div", { class: "empty-inline" }, "No notification deliveries yet."));
+    if (countsEl) countsEl.append(h("span", { class: "form-hint" }, "No deliveries to show."));
+    return;
+  }
+  const counts = { sent: log.filter((row) => row.status === "sent").length, failed: log.filter((row) => row.status === "failed").length, pending: log.filter((row) => row.status === "pending").length };
+  if (countsEl) {
+    countsEl.append(
+      h("span", { class: "tag tag-warn" }, `${counts.pending} pending`),
+      h("span", { class: "tag" }, `${counts.sent} sent`),
+      counts.failed ? h("span", { class: "tag tag-warn" }, `${counts.failed} failed`) : null,
+      h("span", { class: "form-hint" }, "Newest first · up to 50 rows"),
+    );
+  }
+  host.append(
+    h("table", { class: "data-table" },
+      h("thead", {}, h("tr", {},
+        h("th", {}, "Time"), h("th", {}, "Kind"), h("th", {}, "Severity"), h("th", {}, "Title"), h("th", {}, "Status"), h("th", {}, "Attempts"),
+      )),
+      h("tbody", {}, ...log.map((row) =>
+        h("tr", {},
+          h("td", { class: "mono" }, relativeTime(row.at)),
+          h("td", {}, row.kind || "—"),
+          h("td", {}, row.severity || "—"),
+          h("td", {}, row.title || "—", row.body ? h("span", { class: "form-hint" }, short(row.body, 120)) : null),
+          h("td", {}, notificationStatusPill(row.status)),
+          h("td", {}, String(row.attempts || 0)),
+        ),
+      )),
+    ),
+  );
+}
+
+async function loadNotificationsPage() {
+  const testBtn = $("notify-test-btn");
+  const retryBtn = $("notify-retry-btn");
+  if (testBtn) testBtn.disabled = state.notificationsBusy;
+  if (retryBtn) retryBtn.disabled = state.notificationsBusy;
+  setText("notify-error", "");
+  try {
+    const [status, logData] = await Promise.all([
+      api("/api/notifications/status"),
+      api("/api/notifications/log?limit=50"),
+    ]);
+    state.notificationStatus = status;
+    state.notificationLog = logData.notifications || [];
+    renderNotificationsStatus(status);
+    renderNotificationLog(state.notificationLog);
+    if (testBtn) testBtn.disabled = !status.configured || state.notificationsBusy;
+    if (retryBtn) retryBtn.disabled = (status.counts?.failed || 0) === 0 || state.notificationsBusy;
+  } catch (error) {
+    if ($("notify-status-host")) clear($("notify-status-host"));
+    if ($("notify-log-host")) clear($("notify-log-host"));
+    setText("notify-error", error.message);
+  }
+}
+
+async function sendNotificationTest() {
+  state.notificationsBusy = true;
+  if ($("notify-test-btn")) $("notify-test-btn").disabled = true;
+  if ($("notify-retry-btn")) $("notify-retry-btn").disabled = true;
+  try {
+    const data = await api("/api/notifications/test", { method: "POST" });
+    toast(data.sent ? "Test notification sent." : "Test request sent.");
+  } catch (error) {
+    toast(`Notification test failed: ${error.message}`, "error");
+  } finally {
+    state.notificationsBusy = false;
+    if ($("notify-test-btn")) $("notify-test-btn").disabled = false;
+    await loadNotificationsPage();
+  }
+}
+
+async function retryFailedNotifications() {
+  state.notificationsBusy = true;
+  if ($("notify-retry-btn")) $("notify-retry-btn").disabled = true;
+  try {
+    const data = await api("/api/notifications/retry", { method: "POST" });
+    toast(`Re-queued ${data.retried || 0} failed delivery attempt(s).`);
+  } catch (error) {
+    toast(`Notification retry failed: ${error.message}`, "error");
+  } finally {
+    state.notificationsBusy = false;
+    await loadNotificationsPage();
+  }
+}
+
 function renderUpdatesTabs() {
   let active = state.updatesTab || "server";
   if (!["server", "agents"].includes(active)) active = "server";
@@ -11099,6 +11256,9 @@ function wireEvents() {
     event.preventDefault();
     await storePublish();
   });
+  $("notify-test-btn")?.addEventListener("click", sendNotificationTest);
+  $("notify-retry-btn")?.addEventListener("click", retryFailedNotifications);
+  $("notify-refresh-btn")?.addEventListener("click", () => loadNotificationsPage());
 
   $("wake-target-form").addEventListener("submit", async (event) => {
     event.preventDefault();
