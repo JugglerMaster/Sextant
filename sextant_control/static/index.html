@@ -129,6 +129,10 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0-6 6v3.5l-1.5 1.8a.6.6 0 0 0 .3.95h11.2a.6.6 0 0 0 .3-.95L18 12.5V9a6 6 0 0 0-6-6z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M9.5 18.5a2.5 2.5 0 0 0 5 0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
           <span>Notifications</span>
         </button>
+        <button class="nav-item nav-admin" data-page="managed-configs" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7V3z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M14 3v5h5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M9 11h7M9 15h4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          <span>Managed configs</span>
+        </button>
         <button class="nav-item" data-page="security" type="button">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.6-2.8 8-7 10-4.2-2-7-5.4-7-10V6z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M9 12l2 2 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span>Security</span>
@@ -1034,6 +1038,22 @@
         </div>
       </section>
 
+      <section class="page" id="page-managed-configs" hidden>
+        <article class="panel">
+          <div class="panel-head">
+            <div><p class="eyebrow">Managed configs</p><h2>Managed configs</h2></div>
+            <div class="section-toolbar">
+              <span class="form-hint" id="managed-configs-label"></span>
+              <button class="button button-secondary button-small" id="managed-configs-add-btn" type="button">Add managed config</button>
+              <button class="button button-ghost button-small" id="managed-configs-sync-btn" type="button">Sync fleet</button>
+            </div>
+          </div>
+          <p class="form-hint">Text-based files stored on the server, hash-verified on every agent. Each file is targeted at all machines, one profile, or a device list. Sync is operator-triggered. Admin role for create/edit/delete; operator role for sync.</p>
+          <div id="managed-configs-table-wrap" class="table-wrap"></div>
+          <p class="form-error" id="managed-configs-error" role="alert"></p>
+        </article>
+      </section>
+
       <section class="page" id="page-security" hidden>
         <div class="panel-grid">
           <article class="panel">
@@ -1208,6 +1228,27 @@
     <div id="domain-join-body"></div>
     <p class="form-error" id="domain-join-error" role="alert"></p>
     <div class="dialog-actions" id="domain-join-actions"></div>
+  </dialog>
+
+  <dialog id="managed-configs-dialog" class="dialog dialog-wide" aria-labelledby="managed-configs-dialog-title">
+    <p class="eyebrow">Managed configs</p>
+    <h2 id="managed-configs-dialog-title">Add managed config</h2>
+    <form id="managed-configs-form" class="form-grid" novalidate>
+      <label class="field"><span>Slug</span><input id="managed-configs-slug" maxlength="128" pattern="^[a-z0-9][a-z0-9-]{0,119}$" required placeholder="e.g. app-config"></label>
+      <label class="field"><span>Name</span><input id="managed-configs-name" maxlength="200" required placeholder="App config"></label>
+      <label class="field field-wide"><span>Description</span><input id="managed-configs-description" maxlength="2000" placeholder="optional"></label>
+      <label class="field"><span>Path</span><input id="managed-configs-path" maxlength="256" required placeholder="etc/config/app.conf"></label>
+      <label class="field"><span>Target user (optional)</span><input id="managed-configs-target-user" maxlength="128" placeholder="agent's own user"></label>
+      <label class="field"><span>Mode</span><select id="managed-configs-mode" required><option value="block">block (replace when changed)</option><option value="existence">existence (create if missing)</option><option value="removal">removal (delete if present)</option></select></label>
+      <label class="field"><span>Scope</span><select id="managed-configs-scope" required><option value="all">All machines</option><option value="profile">One profile</option><option value="devices">Device list</option></select></label>
+      <label class="field"><span>Profile</span><select id="managed-configs-profile"><option value="">—</option></select></label>
+      <label class="field"><span>Devices</span><select id="managed-configs-devices" multiple size="4"></select></label>
+      <label class="field"><span>Slug is a kebab-case identifier — cannot be changed after creation</span><span id="managed-configs-slug-hint" hidden>Slug is read-only when editing</span></label>
+      <label class="checkbox-row"><input type="checkbox" id="managed-configs-enabled" checked><span>Enabled</span></label>
+      <label class="field field-wide"><span>Content (text)</span><textarea id="managed-configs-content" rows="10" maxlength="1048576" placeholder="# App configuration\nname = sextant\nport = 8080" required></textarea></label>
+    </form>
+    <p class="form-error" id="managed-configs-dialog-error" role="alert"></p>
+    <div class="dialog-actions" id="managed-configs-dialog-actions"></div>
   </dialog>
 
   <dialog id="discovery-promote-dialog" class="dialog dialog-wide" aria-labelledby="discovery-promote-title">

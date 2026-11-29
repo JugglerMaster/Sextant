@@ -742,6 +742,10 @@ svg { display: block; }
 .data-table tr:last-child td { border-bottom: 0; }
 .data-table td strong { color: var(--text); font-weight: 600; }
 .data-table .mono { font-size: 10px; }
+.data-table .drift-chips { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 6px; }
+.data-table .drift-chips .status-pill { font-size: 10px; padding: 2px 8px; }
+.data-table .cell-actions { white-space: nowrap; }
+.data-table .cell-actions button { margin: 2px 2px 2px 0; }
 .discovery-table td:last-child,
 .discovery-table th:last-child { text-align: right; }
 .discovery-methods { margin: 0; padding: 0; border: 0; }

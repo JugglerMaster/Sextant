@@ -213,7 +213,7 @@ class AgentRunner:
 
         started = time.time()
         try:
-            result = execute_command(command, self.config, self.remote_policy, on_chunk=on_chunk)
+            result = execute_command(command, self.config, self.remote_policy, on_chunk=on_chunk, client=self.client)
         except Exception as exc:  # defensive: never let one command kill the agent loop
             logger.exception("Command %s crashed the executor", command_id)
             result = {

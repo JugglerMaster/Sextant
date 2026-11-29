@@ -136,6 +136,25 @@ from .models import (
     AgentRolloutCreateIn,
     AgentRolloutStatusIn,
     AgentUpdateResultIn,
+    ManagedConfigIn,
+    ManagedConfigPatchIn,
+    ManagedConfigSyncIn,
+)
+from .managed_configs import (
+    validate_target_user,
+    validate_devices,
+    validate_profile_id,
+    validate_name,
+    validate_description,
+    validate_mode,
+    validate_scope,
+    validate_path,
+    config_matches_agent,
+    hash_content,
+    managed_config_item,
+    managed_config_view,
+    managed_config_state_view,
+    load_devices,
 )
 from .snmp import (
     SNMPError,
@@ -1286,6 +1305,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "power": "allow_power",
                 "service": "allow_service",
                 "package": "allow_packages",
+                "managed_configs": "allow_managed_configs",
                 "domain": "allow_shell",
             }.get(kind)
             if policy_flag and (
@@ -7742,6 +7762,73 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         result_detail,
                         conn=conn,
                     )
+            if row["kind"] == "managed_configs":
+                agent_args = loads(row["args"], {})
+                command_configs = [
+                    str(item.get("slug", "")).strip().lower()
+                    for item in (agent_args.get("configs") if isinstance(agent_args, dict) else [])
+                    if isinstance(item, dict)
+                ]
+                command_configs = [s for s in command_configs if s]
+                try:
+                    results = loads(stdout or "[]", [])
+                    if not isinstance(results, list):
+                        results = []
+                except Exception:
+                    results = []
+                by_slug: dict[str, dict] = {}
+                for item in results:
+                    if isinstance(item, dict):
+                        slug = str(item.get("slug", "")).strip().lower()
+                        if slug:
+                            by_slug[slug] = item
+                recorded = set()
+                for slug in command_configs:
+                    item = by_slug.get(slug)
+                    if item is None:
+                        database.record_managed_config_state(
+                            agent_id,
+                            slug,
+                            "failed",
+                            detail="agent reported no outcome",
+                            conn=conn,
+                        )
+                        recorded.add(slug)
+                        continue
+                    status = str(item.get("status", "")).lower()
+                    mode = str(item.get("mode", "")).lower()
+                    error = str(item.get("error", "") or "")
+                    hash_value = str(item.get("sha256", "") or "")
+                    if status in {"matches", "created", "replaced", "removed", "absent", "exists"}:
+                        detail = str(item.get("status", "")).strip()
+                        state = "converged"
+                    else:
+                        state = "failed"
+                        detail = error or status or "failed"
+                    database.record_managed_config_state(
+                        agent_id,
+                        slug,
+                        state,
+                        mode=mode,
+                        hash=hash_value,
+                        error=error[:4000],
+                        detail=detail[:4000],
+                        conn=conn,
+                    )
+                    recorded.add(slug)
+                database.audit(
+                    actor=row["created_by"],
+                    action="managed_configs.sync_result",
+                    target=agent_id,
+                    detail={
+                        "status": final_status,
+                        "configs": sorted(set(recorded)),
+                        "failed": sum(1 for item in by_slug.values() if str(item.get("status", "")).lower() not in {"matches","created","replaced","removed","absent","exists"}),
+                    },
+                    conn=conn,
+                )
+
+
         if row["kind"] == "docker":
             docker_args = loads(row["args"], {})
             if isinstance(docker_args, dict) and str(docker_args.get("action", "")).startswith("compose."):
@@ -8710,6 +8797,312 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         return {"queued": True, "command": command, "actions": actions}
 
+    # ---- Managed configs (text-based files, hash-checked) ---------------
+
+    def _managed_config_item_for_sync(config_row) -> dict:
+        return managed_config_item(config_row)
+
+    def _managed_config_view(row, agent_id=None, database=None) -> dict:
+        state = None
+        if agent_id and database is not None:
+            state = managed_config_state_view(database.get_managed_config_state(agent_id, str(row["slug"])))
+        view = managed_config_view(row)
+        view["state"] = state
+        return view
+
+    def _queue_managed_config_sync(agent_id, configs_rows, user, request, database, config, audit_action="managed_configs.sync_queued"):
+        command = queue_command(
+            agent_id,
+            "managed_configs",
+            {"configs": [_managed_config_item_for_sync(row) for row in configs_rows]},
+            user,
+            request,
+            database,
+            config,
+            audit_action=audit_action,
+        )
+        return command
+
+    @app.get("/api/managed-configs")
+    def list_managed_configs(
+        user: dict[str, Any] = Depends(current_user),
+        database: Database = Depends(get_db),
+        agent_id: str | None = Query(default=None, max_length=128),
+    ) -> dict[str, Any]:
+        del user
+        rows = database.list_managed_configs()
+        views = []
+        if agent_id:
+            views = [_managed_config_view(row, agent_id, database) for row in rows]
+        else:
+            views = [managed_config_view(row) for row in rows]
+        return {"configs": views}
+
+    @app.get("/api/managed-configs/{slug}")
+    def get_managed_config(
+        slug: str,
+        user: dict[str, Any] = Depends(current_user),
+        database: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        del user
+        current = database.get_managed_config(slug)
+        if current is None:
+            raise HTTPException(status_code=404, detail="Managed config not found.")
+        view = managed_config_view(current)
+        view["content"] = str(current["content"])
+        return view
+
+    @app.post("/api/managed-configs")
+    def create_managed_config(
+        payload: ManagedConfigIn,
+        request: Request,
+        user: dict[str, Any] = Depends(require_admin),
+        database: Database = Depends(get_db),
+        config: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        try:
+            path = validate_path(payload.path)
+            target_user = validate_target_user(payload.target_user)
+            name = validate_name(payload.name)
+            description = validate_description(payload.description or "")
+            mode = validate_mode(payload.mode)
+            scope = validate_scope(payload.scope)
+            if scope == "profile":
+                profile_id = validate_profile_id(payload.profile_id or "", scope)
+            else:
+                profile_id = str(payload.profile_id or "").strip() or ""
+            devices = validate_devices(payload.devices, scope) if scope == "devices" else (payload.devices or [])
+            if scope == "profile" and not profile_id:
+                raise ValueError("profile_id is required for profile scope.")
+            if scope == "devices" and not devices:
+                raise ValueError("devices is required for devices scope.")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        sha256, size = hash_content(payload.content)
+        try:
+            row = database.create_managed_config(
+                slug=payload.slug,
+                name=name,
+                description=description,
+                path=path,
+                target_user=target_user,
+                mode=mode,
+                scope=scope,
+                profile_id=profile_id,
+                devices=devices,
+                content=payload.content,
+                sha256=sha256,
+                size=size,
+                enabled=payload.enabled,
+                actor=user["username"],
+            )
+        except sqlite3.IntegrityError as exc:
+            if "managed_configs" in str(exc):
+                raise HTTPException(status_code=409, detail="A managed config with that slug already exists.")
+            raise
+        database.audit(
+            actor=user["username"],
+            action="managed_configs.created",
+            target=str(row["slug"]),
+            detail={"name": name, "mode": mode, "scope": scope},
+            ip=client_ip(request, config.trust_proxy),
+        )
+        notify_dashboard()
+        return managed_config_view(row)
+
+    @app.put("/api/managed-configs/{slug}")
+    def update_managed_config(
+        slug: str,
+        payload: ManagedConfigPatchIn,
+        request: Request,
+        user: dict[str, Any] = Depends(require_admin),
+        database: Database = Depends(get_db),
+        config: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        current = database.get_managed_config(slug)
+        if current is None:
+            raise HTTPException(status_code=404, detail="Managed config not found.")
+        changes = payload.model_dump(exclude_unset=True)
+        try:
+            if payload.name is not None:
+                changes["name"] = validate_name(payload.name)
+            if payload.description is not None:
+                changes["description"] = validate_description(payload.description)
+            if payload.path is not None:
+                changes["path"] = validate_path(payload.path)
+            if payload.target_user is not None:
+                changes["target_user"] = validate_target_user(payload.target_user)
+            if payload.mode is not None:
+                changes["mode"] = validate_mode(payload.mode)
+            if payload.scope is not None:
+                changes["scope"] = validate_scope(payload.scope)
+            if payload.devices is not None:
+                scope = str(payload.scope or current["scope"])
+                if scope == "devices":
+                    changes["devices"] = validate_devices(payload.devices, scope)
+                else:
+                    changes["devices"] = []
+            if payload.profile_id is not None:
+                changes["profile_id"] = validate_profile_id(payload.profile_id, str(payload.scope or current["scope"]))
+            if payload.content is not None:
+                sha256, size = hash_content(payload.content)
+                changes["content"] = payload.content
+                changes["sha256"] = sha256
+                changes["size"] = size
+            if payload.enabled is not None:
+                changes["enabled"] = bool(payload.enabled)
+
+            new_scope = changes.get("scope") or str(current["scope"])
+            new_profile = changes.get("profile_id", str(current["profile_id"] or ""))
+            new_devices = changes.get("devices", load_devices(current["devices"]))
+            if new_scope == "devices":
+                if not new_devices:
+                    raise ValueError("Devices are required for devices scope.")
+                validate_devices(new_devices, "devices")
+            elif new_scope == "profile":
+                if not new_profile:
+                    raise ValueError("A profile is required for profile scope.")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        row = database.update_managed_config(slug, **changes)
+        database.audit(
+            actor=user["username"],
+            action="managed_configs.updated",
+            target=slug,
+            detail={"fields": sorted(changes)},
+            ip=client_ip(request, config.trust_proxy),
+        )
+        notify_dashboard()
+        return managed_config_view(row)
+
+    @app.delete("/api/managed-configs/{slug}")
+    def delete_managed_config(
+        slug: str,
+        request: Request,
+        user: dict[str, Any] = Depends(require_admin),
+        database: Database = Depends(get_db),
+        config: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        current = database.get_managed_config(slug)
+        if current is None:
+            raise HTTPException(status_code=404, detail="Managed config not found.")
+        database.delete_managed_config(slug)
+        database.audit(
+            actor=user["username"],
+            action="managed_configs.deleted",
+            target=slug,
+            detail={"slug": slug},
+            ip=client_ip(request, config.trust_proxy),
+        )
+        notify_dashboard()
+        return {"deleted": True, "slug": slug}
+
+    @app.post("/api/managed-configs/sync")
+    def sync_managed_configs(
+        payload: ManagedConfigSyncIn | None = None,
+        request: Request = None,
+        user: dict[str, Any] = Depends(require_operator),
+        database: Database = Depends(get_db),
+        config: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        items = payload.slugs if payload else None
+        queued = []
+        agent_rows = database.list_agents() or []
+        for config_row in database.list_managed_configs():
+            if not bool(config_row["enabled"]):
+                continue
+            if items and str(config_row["slug"]) not in items:
+                continue
+            for agent_row in agent_rows:
+                if not config_matches_agent(dict(config_row), dict(agent_row)):
+                    continue
+                command = queue_command(
+                    str(agent_row["id"]),
+                    "managed_configs",
+                    {"configs": [_managed_config_item_for_sync(config_row)]},
+                    user,
+                    request,
+                    database,
+                    config,
+                    audit_action="managed_configs.sync_queued",
+                )
+                queued.append(
+                    {
+                        "agent_id": str(agent_row["id"]),
+                        "slug": str(config_row["slug"]),
+                        "command_id": command["id"],
+                    }
+                )
+        if not queued:
+            return {"queued": False, "items": [], "message": "No managed configs to apply."}
+        return {"queued": True, "items": queued}
+
+    @app.post("/api/agents/{agent_id}/managed-configs/sync")
+    def sync_agent_managed_configs(
+        agent_id: str,
+        payload: ManagedConfigSyncIn | None = None,
+        request: Request = None,
+        user: dict[str, Any] = Depends(require_operator),
+        database: Database = Depends(get_db),
+        config: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        with database.connection() as conn:
+            agent_row = conn.execute("SELECT * FROM agents WHERE id = ?", (agent_id,)).fetchone()
+        if agent_row is None:
+            raise HTTPException(status_code=404, detail="Agent not found.")
+        agent_dict = dict(agent_row)
+        slugs = payload.slugs if payload else None
+        applicable = []
+        for config_row in database.list_managed_configs():
+            if not bool(config_row["enabled"]):
+                continue
+            if slugs and str(config_row["slug"]) not in slugs:
+                continue
+            if not config_matches_agent(dict(config_row), agent_dict):
+                continue
+            applicable.append(config_row)
+        if not applicable:
+            return {"queued": False, "items": [], "message": "No managed configs to apply."}
+        command = _queue_managed_config_sync(agent_id, applicable, user, request, database, config)
+        return {
+            "queued": True,
+            "command": command,
+            "items": [
+                {
+                    "slug": str(row["slug"]),
+                    "path": str(row["path"]),
+                    "mode": str(row["mode"]),
+                }
+                for row in applicable
+            ],
+        }
+
+    @app.get("/api/agent/{agent_id}/managed-configs/{slug}/content")
+    def agent_managed_config_content(
+        agent_id: str,
+        slug: str,
+        request: Request,
+        agent: dict[str, Any] = Depends(agent_auth),
+        database: Database = Depends(get_db),
+    ) -> dict[str, Any]:
+        del agent
+        current = database.get_managed_config(slug)
+        if current is None or not bool(current["enabled"]):
+            raise HTTPException(status_code=404, detail="Managed config not found.")
+        with database.connection() as conn:
+            agent_row = conn.execute("SELECT * FROM agents WHERE id = ?", (agent_id,)).fetchone()
+        if agent_row is None:
+            raise HTTPException(status_code=404, detail="Agent not found.")
+        if not config_matches_agent(dict(current), dict(agent_row)):
+            raise HTTPException(status_code=404, detail="Managed config not found.")
+        return {
+            "slug": str(current["slug"]),
+            "content": str(current["content"]),
+            "sha256": str(current["sha256"]),
+            "size": int(current["size"]),
+        }
+
     @app.get("/api/profiles")
     def list_agent_profiles(
         user: dict[str, Any] = Depends(current_user),
@@ -9600,6 +9993,7 @@ def _policy_from_settings(settings: dict[str, Any]) -> dict[str, bool]:
         "allow_power": bool(actions.get("allow_power", True)),
         "allow_service": bool(actions.get("allow_service", True)),
         "allow_packages": bool(actions.get("allow_packages", True)),
+        "allow_managed_configs": bool(actions.get("allow_managed_configs", True)),
         "allow_docker": bool(actions.get("allow_docker", False)),
         "allow_docker_exec": bool(actions.get("allow_docker_exec", False)),
         "allow_docker_compose": bool(actions.get("allow_docker_compose", False)),

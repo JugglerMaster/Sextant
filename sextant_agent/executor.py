@@ -429,6 +429,7 @@ def execute_command(
     config: AgentConfig,
     remote_policy: dict[str, Any] | None = None,
     on_chunk: ChunkCallback | None = None,
+    client: Any | None = None,
 ) -> dict[str, Any]:
     policy = remote_policy if isinstance(remote_policy, dict) else {}
     allow_shell = config.allow_shell and bool(policy.get("allow_shell", True))
@@ -488,6 +489,18 @@ def execute_command(
         from .packages import apply_actions
 
         return apply_actions(args.get("actions"), config, policy)
+    if kind == "managed_configs":
+        from .managed_configs import apply_managed_configs
+
+        if client is None:
+            return {
+                "status": "failed",
+                "exit_code": None,
+                "stdout": "",
+                "stderr": "",
+                "error": "Agent client not available.",
+            }
+        return apply_managed_configs(config, client, args.get("configs") or [], policy)
     if kind == "domain":
         if not allow_shell:
             return {

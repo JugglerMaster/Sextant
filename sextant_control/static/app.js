@@ -134,7 +134,7 @@ const HISTORY_PAGE_SIZES = [25, 50, 100];
 const HISTORY_STATUS_FILTERS = ["all", "queued", "dispatched", "succeeded", "failed", "cancelled"];
 const HISTORY_SEARCH_DELAY = 300;
 const FLEET_STATUS_VALUES = ["all", "online", "offline", "alerts"];
-const ADMIN_PAGES = ["enroll", "audit", "users", "profiles", "remote-install", "updates", "store", "notifications"];
+const ADMIN_PAGES = ["enroll", "audit", "users", "profiles", "remote-install", "updates", "store", "notifications", "managed-configs"];
 const THEME_KEY = "sextant.theme";
 const PAGE_META = {
   overview: ["Fleet", "Live machines and health at a glance."],
@@ -150,6 +150,7 @@ const PAGE_META = {
   updates: ["Updates", "Server release checks, self-update, and rollback."],
   store: ["Store", "Publish and manage artifacts for the custom package manager."],
   notifications: ["Notifications", "Telegram alerts, delivery log, and recovery."],
+  "managed-configs": ["Managed configs", "Text-based files stored server-side, hash-verified on every agent."],
   security: ["Security", "Session, identity provider, and account settings."],
   settings: ["Settings", "Your profile, server, directory, and discovery SSH settings."],
 };
@@ -1411,6 +1412,7 @@ function navigate(page, load = true) {
   if (page === "remote-install") loadRemoteInstall();
   if (page === "store") loadStorePage();
   if (page === "notifications") loadNotificationsPage();
+  if (page === "managed-configs") loadManagedConfigs();
   if (page === "updates") {
     renderUpdatesTabs();
     renderUpdatesPanel();
@@ -7856,6 +7858,249 @@ async function retryFailedNotifications() {
   }
 }
 
+async function loadManagedConfigs() {
+  const wrap = $("managed-configs-table-wrap");
+  const labelEl = $("managed-configs-label");
+  const addBtn = $("managed-configs-add-btn");
+  const syncBtn = $("managed-configs-sync-btn");
+  if (!wrap) return;
+  setText("managed-configs-error", "");
+  clear(wrap);
+  try {
+    const [configsData, dashboard, profilesData] = await Promise.all([
+      api("/api/managed-configs"),
+      Promise.resolve(state.dashboard || { agents: [] }),
+      state.permissions?.admin ? api("/api/profiles").catch(() => ({ profiles: [] })) : Promise.resolve({ profiles: [] }),
+    ]);
+    const configs = configsData.configs || [];
+    const agents = (dashboard?.agents || []).filter((agent) => !agent.deleted);
+    const profiles = profilesData.profiles || [];
+    setText("managed-configs-label", `${configs.length} config${configs.length === 1 ? "" : "s"} · ${agents.length} agent${agents.length === 1 ? "" : "s"}`);
+
+    // Per-agent drift — one fetch per agent, only while the page is open.
+    const drift = new Map();
+    await Promise.all(agents.map(async (agent) => {
+      try {
+        const perAgent = await api(`/api/managed-configs?agent_id=${encodeURIComponent(agent.id)}`);
+        perAgent.configs.forEach((configRow) => {
+          if (!drift.has(configRow.slug)) drift.set(configRow.slug, {});
+          drift.get(configRow.slug)[agent.id] = configRow.state;
+        });
+      } catch (_error) {
+        // Leave the agent missing — its chips will show as "—".
+      }
+    }));
+
+    if (addBtn) addBtn.hidden = !state.permissions?.admin;
+    if (syncBtn) syncBtn.hidden = !state.permissions?.operate;
+
+    clear(wrap);
+    if (!configs.length) {
+      wrap.append(h("div", { class: "empty-inline" }, "No managed configs yet — create one to pin text-based files on every agent."));
+      return;
+    }
+    const grid = h("div", { class: "table-wrap" }, h("table", { class: "data-table" },
+      h("thead", {}, h("tr", {},
+        h("th", {}, "Config"), h("th", {}, "Mode / scope"), h("th", {}, "Path"), h("th", {}, "Drift"), h("th", {}, "Updated"), h("th", {}, ""),
+      )),
+      h("tbody", {}, ...configs.map((configRow) => {
+        const scopeLabel = configRow.scope === "devices" && configRow.devices?.length
+          ? `devices (${configRow.devices.length})`
+          : configRow.scope === "profile" && configRow.profile_id ? "profile" : "all machines";
+        const chips = agents.map((agent) => {
+          const state = drift.get(configRow.slug)?.[agent.id] || null;
+          if (!state) return h("span", { class: "status-pill neutral", title: `${agent.name} — no outcome yet` }, "—");
+          if (state.status === "converged") return h("span", { class: "status-pill online", title: `${agent.name}: ${state.detail || "converged"}` }, "✓");
+          if (state.status === "failed") return h("span", { class: "status-pill critical", title: `${agent.name}: ${state.error || state.detail || "failed"}` }, "✗");
+          return h("span", { class: "status-pill warning", title: `${agent.name}: ${state.detail || "pending"}` }, "…");
+        });
+        const pill = driftSummary(drift.get(configRow.slug) || {});
+        return h("tr", {},
+          h("td", {}, h("strong", {}, configRow.name || configRow.slug), h("div", { class: "form-hint" }, `#${configRow.slug}`)),
+          h("td", {}, `${configRow.mode} · ${scopeLabel}`),
+          h("td", { class: "mono" }, configRow.path),
+          h("td", {}, pill, h("div", { class: "drift-chips" }, ...chips)),
+          h("td", {}, relativeTime(configRow.updated_at)),
+          h("td", { class: "cell-actions" },
+            button("Sync", "button button-ghost button-small", () => syncManagedConfigFleet(configRow.slug)),
+            state.permissions?.admin ? button("Edit", "button button-secondary button-small", () => openManagedConfigDialog(configRow)) : null,
+            state.permissions?.admin ? button("Delete", "button button-danger button-small", () => deleteManagedConfig(configRow.slug)) : null,
+          ),
+        );
+      })),
+    ));
+    wrap.append(grid);
+  } catch (error) {
+    if (wrap) clear(wrap);
+    setText("managed-configs-label", "");
+    setText("managed-configs-error", error.message);
+  }
+}
+
+function driftSummary(statesMap) {
+  const list = Object.values(statesMap || {});
+  const failed = list.filter((s) => s && s.status === "failed").length;
+  const converged = list.filter((s) => s && s.status === "converged").length;
+  if (failed > 0) return h("span", { class: "status-pill critical" }, `${failed} failed`);
+  if (converged > 0) return h("span", { class: "status-pill online" }, `${converged} converged`);
+  if (list.length) return h("span", { class: "status-pill warning" }, "pending");
+  return h("span", { class: "status-pill neutral" }, "—");
+}
+
+async function openManagedConfigDialog(existing = null) {
+  const dialog = $("managed-configs-dialog");
+  const form = $("managed-configs-form");
+  if (!dialog || !form) return;
+  state.managedConfigsDialog = { editing: existing ? existing.slug : null };
+  $("managed-configs-dialog-title").textContent = existing ? "Edit managed config" : "Add managed config";
+  $("managed-configs-slug").value = existing ? existing.slug : "";
+  $("managed-configs-slug").readOnly = Boolean(existing);
+  $("managed-configs-slug-hint").hidden = !existing;
+  $("managed-configs-name").value = existing?.name || "";
+  $("managed-configs-description").value = existing?.description || "";
+  $("managed-configs-path").value = existing?.path || "";
+  $("managed-configs-target-user").value = existing?.target_user || "";
+  $("managed-configs-mode").value = existing?.mode || "block";
+  $("managed-configs-scope").value = existing?.scope || "all";
+  $("managed-configs-enabled").checked = existing ? existing.enabled !== false : true;
+  $("managed-configs-content").value = existing?.content || "";
+  populateManagedConfigsDialog(existing);
+  renderManagedConfigsScopeOptions();
+  $("managed-configs-dialog-error").textContent = "";
+  $("managed-configs-dialog-actions").innerHTML = "";
+  const actions = $("managed-configs-dialog-actions");
+  if (existing && state.permissions?.admin) {
+    actions.append(button("Delete", "button button-danger button-small", async () => {
+      await deleteManagedConfig(existing.slug);
+      dialog.close();
+    }));
+  }
+  actions.append(
+    button("Cancel", "button button-ghost button-small", () => dialog.close()),
+    button(existing ? "Save" : "Create", "button button-primary button-small", () => saveManagedConfig()),
+  );
+  if (typeof dialog.showModal === "function") dialog.showModal();
+  else dialog.show();
+}
+
+function populateManagedConfigsDialog(existing) {
+  const profileSelect = $("managed-configs-profile");
+  const devicesSelect = $("managed-configs-devices");
+  if (profileSelect) {
+    profileSelect.innerHTML = "";
+    const opt0 = document.createElement("option");
+    opt0.value = ""; opt0.textContent = "—";
+    profileSelect.append(opt0);
+    void loadManagedConfigsProfiles(profileSelect, existing?.profile_id || "");
+  }
+  if (devicesSelect) {
+    const existingDevices = existing?.devices || [];
+    devicesSelect.innerHTML = "";
+    (state.dashboard?.agents || []).forEach((agent) => {
+      const option = document.createElement("option");
+      option.value = agent.id;
+      option.textContent = `${agent.name} (${agent.id.slice(0, 12)}…)`;
+      option.selected = existingDevices.includes(agent.id);
+      devicesSelect.append(option);
+    });
+  }
+}
+
+async function loadManagedConfigsProfiles(select, current) {
+  try {
+    const data = await api("/api/profiles");
+    (data.profiles || []).slice().sort((a, b) => (a.name || a.slug).localeCompare(b.name || b.slug)).forEach((profile) => {
+      const option = document.createElement("option");
+      option.value = profile.id;
+      option.textContent = `${profile.name} (${profile.slug})`;
+      select.append(option);
+    });
+    if (current && Array.from(select.options).some((o) => o.value === current)) select.value = current;
+  } catch (_error) {
+    // Leave the "—" option; the form still works for all-scope configs.
+  }
+}
+
+function renderManagedConfigsScopeOptions() {
+  const scope = $("managed-configs-scope")?.value || "all";
+  const profileField = $("managed-configs-profile")?.closest("label") || $("managed-configs-profile");
+  const devicesField = $("managed-configs-devices")?.closest("label") || $("managed-configs-devices");
+  const profileSelect = $("managed-configs-profile");
+  const devicesSelect = $("managed-configs-devices");
+  if (profileField) profileField.hidden = scope !== "profile";
+  if (devicesField) devicesField.hidden = scope !== "devices";
+}
+
+async function saveManagedConfig() {
+  const action = state.managedConfigsDialog?.editing ? "PUT" : "POST";
+  const slug = ($("managed-configs-slug")?.value || "").trim().toLowerCase();
+  const name = ($("managed-configs-name")?.value || "").trim();
+  const path = ($("managed-configs-path")?.value || "").trim();
+  const mode = $("managed-configs-mode")?.value || "block";
+  const scope = $("managed-configs-scope")?.value || "all";
+  const profileId = $("managed-configs-profile")?.value || "";
+  const devices = Array.from($("managed-configs-devices")?.selectedOptions || []).map((o) => o.value);
+  const content = $("managed-configs-content")?.value || "";
+  const enabled = $("managed-configs-enabled")?.checked === true;
+  const targetUser = ($("managed-configs-target-user")?.value || "").trim();
+  const description = ($("managed-configs-description")?.value || "").trim();
+
+  const error = $("managed-configs-dialog-error");
+  if (!slug || !name || !path || !content) {
+    if (error) setText("managed-configs-dialog-error", "Slug, name, path and content are required.");
+    return;
+  }
+  if (scope === "profile" && !profileId) {
+    if (error) setText("managed-configs-dialog-error", "Choose a profile for profile scope.");
+    return;
+  }
+  if (scope === "devices" && !devices.length) {
+    if (error) setText("managed-configs-dialog-error", "Choose at least one agent for devices scope.");
+    return;
+  }
+
+  const body = {
+    name, description, path, target_user: targetUser, mode, scope,
+    profile_id: scope === "profile" ? profileId : "",
+    devices: scope === "devices" ? devices : [],
+    content, enabled,
+  };
+  try {
+    if (action === "PUT") {
+      await api(`/api/managed-configs/${encodeURIComponent(state.managedConfigsDialog.editing)}`, { method: "PUT", body });
+    } else {
+      body.slug = slug;
+      await api("/api/managed-configs", { method: "POST", body });
+    }
+    $("managed-configs-dialog")?.close();
+    toast(action === "PUT" ? "Managed config updated." : "Managed config created.", "ok");
+    await loadManagedConfigs();
+  } catch (err) {
+    if ($("managed-configs-dialog-error")) setText("managed-configs-dialog-error", err.message);
+  }
+}
+
+async function deleteManagedConfig(slug) {
+  try {
+    await api(`/api/managed-configs/${encodeURIComponent(slug)}`, { method: "DELETE" });
+    toast("Managed config deleted.", "ok");
+    await loadManagedConfigs();
+  } catch (error) {
+    toast(`Could not delete: ${error.message}`, "error");
+  }
+}
+
+async function syncManagedConfigFleet(slug = null) {
+  try {
+    const body = slug ? { slugs: [slug] } : {};
+    await api("/api/managed-configs/sync", { method: "POST", body });
+    toast(slug ? `Queued ${slug} for the applicable agents.` : "Queued managed configs for the applicable agents.", "ok");
+    await loadManagedConfigs();
+  } catch (error) {
+    toast(`Sync failed: ${error.message}`, "error");
+  }
+}
+
 function renderUpdatesTabs() {
   let active = state.updatesTab || "server";
   if (!["server", "agents"].includes(active)) active = "server";
@@ -11259,6 +11504,10 @@ function wireEvents() {
   $("notify-test-btn")?.addEventListener("click", sendNotificationTest);
   $("notify-retry-btn")?.addEventListener("click", retryFailedNotifications);
   $("notify-refresh-btn")?.addEventListener("click", () => loadNotificationsPage());
+
+  $("managed-configs-add-btn")?.addEventListener("click", () => openManagedConfigDialog());
+  $("managed-configs-sync-btn")?.addEventListener("click", () => syncManagedConfigFleet());
+  $("managed-configs-scope")?.addEventListener("change", () => renderManagedConfigsScopeOptions());
 
   $("wake-target-form").addEventListener("submit", async (event) => {
     event.preventDefault();

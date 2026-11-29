@@ -62,6 +62,56 @@ def validate_command_args(kind: str, args: dict[str, Any]) -> dict[str, Any]:
     if kind == "refresh":
         return {}
 
+    if kind == "managed_configs":
+        items = args.get("configs")
+        if not isinstance(items, list) or not items:
+            raise ValueError("managed configs are required")
+        if len(items) > 10:
+            raise ValueError("at most 10 managed configs are allowed per job")
+        normalized = []
+        for item in items:
+            if not isinstance(item, dict):
+                raise ValueError("each managed config must be an object")
+            slug = str(item.get("slug", "")).strip().lower()
+            if not re.match(r"^[a-z0-9][a-z0-9-]{0,119}$", slug):
+                raise ValueError("invalid slug")
+            mode = str(item.get("mode", "")).strip().lower()
+            if mode not in {"block", "existence", "removal"}:
+                raise ValueError("invalid managed config mode")
+            path = str(item.get("path", "")).strip()
+            if not path:
+                raise ValueError("path is required")
+            if path.startswith("/") or any(part == ".." for part in path.split("/")):
+                raise ValueError("path must be relative and contain no parent components")
+            parts = path.split("/")
+            if len(parts) > 8:
+                raise ValueError("path has too many components")
+            for part in parts:
+                if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", part):
+                    raise ValueError("invalid path component")
+            if len(path) > 256:
+                raise ValueError("path is too long")
+            target_user = str(item.get("target_user", "")).strip()
+            if len(target_user) > 128 or (target_user and not re.match(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$", target_user)):
+                raise ValueError("invalid target_user")
+            sha256 = str(item.get("sha256", "")).strip().lower()
+            if len(sha256) != 64 or not re.match(r"^[0-9a-f]{64}$", sha256):
+                raise ValueError("invalid sha256")
+            size = int(item.get("size", 0))
+            if size < 1 or size > 262_144:
+                raise ValueError("invalid size")
+            normalized.append(
+                {
+                    "slug": slug,
+                    "path": path,
+                    "mode": mode,
+                    "target_user": target_user,
+                    "sha256": sha256,
+                    "size": size,
+                }
+            )
+        return {"configs": normalized}
+
     if kind == "domain":
         action = str(args.get("action") or "join").strip().lower()
         if action not in {"join", "status", "apply_policy"}:

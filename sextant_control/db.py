@@ -680,6 +680,41 @@ CREATE INDEX IF NOT EXISTS idx_discovery_events_at ON discovery_events(at);
 CREATE INDEX IF NOT EXISTS idx_discovery_events_device_at ON discovery_events(device_id, at);
 CREATE INDEX IF NOT EXISTS idx_discovery_events_kind ON discovery_events(kind, at);
 CREATE INDEX IF NOT EXISTS idx_discovery_integrations_kind ON discovery_integrations(kind);
+
+CREATE TABLE IF NOT EXISTS managed_configs (
+    slug TEXT PRIMARY KEY COLLATE NOCASE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    path TEXT NOT NULL,
+    target_user TEXT NOT NULL DEFAULT '',
+    mode TEXT NOT NULL CHECK (mode IN ('block', 'existence', 'removal')),
+    scope TEXT NOT NULL DEFAULT 'all' CHECK (scope IN ('all', 'profile', 'devices')),
+    profile_id TEXT NOT NULL DEFAULT '',
+    devices TEXT NOT NULL DEFAULT '[]',
+    content TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    size INTEGER NOT NULL DEFAULT 0,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_by TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS managed_config_state (
+    agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    slug TEXT NOT NULL REFERENCES managed_configs(slug) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'pending',
+    applied_at TEXT NOT NULL DEFAULT '',
+    mode TEXT NOT NULL DEFAULT '',
+    hash TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (agent_id, slug)
+);
+
+CREATE INDEX IF NOT EXISTS idx_managed_config_state_slug ON managed_config_state(slug);
+CREATE INDEX IF NOT EXISTS idx_managed_config_state_agent ON managed_config_state(agent_id);
 """
 
 DEFAULT_PROFILES = [
@@ -716,6 +751,7 @@ DEFAULT_PROFILES = [
                 "allow_power": True,
                 "allow_service": True,
                 "allow_packages": True,
+                "allow_managed_configs": True,
                 "allow_docker": False,
                 "allow_docker_exec": False,
                 "allow_docker_compose": False,
@@ -758,6 +794,7 @@ DEFAULT_PROFILES = [
                 "allow_power": True,
                 "allow_service": True,
                 "allow_packages": True,
+                "allow_managed_configs": True,
                 "allow_docker": False,
                 "allow_docker_exec": False,
                 "allow_docker_compose": False,
@@ -853,8 +890,10 @@ class Database:
                 self._ensure_docker_profile_defaults(conn)
             if old_version < 13:
                 self._ensure_discovery_profile_defaults(conn)
+            if old_version < 17:
+                self._ensure_configs_profile_defaults(conn)
             conn.executescript(INDEXES)
-            conn.execute("PRAGMA user_version=16")
+            conn.execute("PRAGMA user_version=17")
             conn.execute("UPDATE agents SET profile_id = 'prof_workstation' WHERE profile_id = ''")
         try:
             self.path.chmod(0o600)
@@ -1061,6 +1100,33 @@ class Database:
                 conn.execute(
                     "UPDATE agent_profiles SET settings = ?, revision = revision + 1 WHERE id = ?",
                     (dumps(settings), row["id"]),
+                )
+
+    @staticmethod
+    def _ensure_configs_profile_defaults(conn: sqlite3.Connection) -> None:
+        """Add the managed_configs action default for profiles and agents (v17)."""
+        for row in conn.execute("SELECT id, settings FROM agent_profiles").fetchall():
+            settings = loads(row["settings"], {})
+            if not isinstance(settings, dict):
+                continue
+            actions = settings.get("actions")
+            if not isinstance(actions, dict):
+                actions = {}
+                settings["actions"] = actions
+            if "allow_managed_configs" not in actions:
+                actions["allow_managed_configs"] = True
+                conn.execute(
+                    "UPDATE agent_profiles SET settings = ?, revision = revision + 1 WHERE id = ?",
+                    (dumps(settings), row["id"]),
+                )
+        for agent in conn.execute("SELECT id, policy FROM agents").fetchall():
+            policy = loads(agent["policy"], {})
+            if not isinstance(policy, dict):
+                continue
+            if policy.get("allow_managed_configs", None) is None:
+                policy["allow_managed_configs"] = True
+                conn.execute(
+                    "UPDATE agents SET policy = ? WHERE id = ?", (dumps(policy), agent["id"])
                 )
 
     @staticmethod
@@ -2427,6 +2493,233 @@ class Database:
                 ).fetchall()
             )
 
+    # ---- Managed configs --------------------------------------------------
+
+    def get_managed_config(self, slug: str) -> sqlite3.Row | None:
+        with self.connection() as conn:
+            return conn.execute(
+                "SELECT * FROM managed_configs WHERE slug = ? COLLATE NOCASE",
+                (str(slug),),
+            ).fetchone()
+
+    def list_managed_configs(self) -> list[sqlite3.Row]:
+        with self.connection() as conn:
+            return list(
+                conn.execute(
+                    "SELECT * FROM managed_configs ORDER BY name COLLATE NOCASE, slug COLLATE NOCASE"
+                ).fetchall()
+            )
+
+    def create_managed_config(
+        self,
+        *,
+        slug: str,
+        name: str,
+        description: str,
+        path: str,
+        target_user: str,
+        mode: str,
+        scope: str,
+        profile_id: str,
+        devices: list[str],
+        content: str,
+        sha256: str,
+        size: int,
+        enabled: bool = True,
+        actor: str,
+    ) -> sqlite3.Row:
+        now = utcnow_iso()
+        with self.transaction() as conn:
+            conn.execute(
+                """INSERT INTO managed_configs
+                   (slug, name, description, path, target_user, mode, scope,
+                    profile_id, devices, content, sha256, size,
+                    enabled, created_by, created_at,
+                    updated_by, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    slug,
+                    name,
+                    description,
+                    path,
+                    target_user,
+                    mode,
+                    scope,
+                    profile_id,
+                    dumps(list(devices)),
+                    content,
+                    sha256,
+                    size,
+                    1 if enabled else 0,
+                    actor,
+                    now,
+                    actor,
+                    now,
+                ),
+            )
+            return conn.execute("SELECT * FROM managed_configs WHERE slug = ?", (slug,)).fetchone()
+
+    def update_managed_config(
+        self,
+        slug: str,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+        path: str | None = None,
+        target_user: str | None = None,
+        mode: str | None = None,
+        scope: str | None = None,
+        profile_id: str | None = None,
+        devices: list[str] | None = None,
+        content: str | None = None,
+        sha256: str | None = None,
+        size: int | None = None,
+        enabled: bool | None = None,
+        actor: str,
+    ) -> sqlite3.Row | None:
+        now = utcnow_iso()
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM managed_configs WHERE slug = ? COLLATE NOCASE", (slug,)
+            ).fetchone()
+            if row is None:
+                return None
+            updates: dict[str, Any] = {}
+            if name is not None:
+                updates["name"] = name
+            if description is not None:
+                updates["description"] = description
+            if path is not None:
+                updates["path"] = path
+            if target_user is not None:
+                updates["target_user"] = target_user
+            if mode is not None:
+                updates["mode"] = mode
+            if scope is not None:
+                updates["scope"] = scope
+            if profile_id is not None:
+                updates["profile_id"] = profile_id
+            if devices is not None:
+                updates["devices"] = dumps(list(devices))
+            if content is not None:
+                updates["content"] = content
+            if sha256 is not None:
+                updates["sha256"] = sha256
+            if size is not None:
+                updates["size"] = size
+            if enabled is not None:
+                updates["enabled"] = 1 if enabled else 0
+            updates["updated_by"] = actor
+            updates["updated_at"] = now
+            assignments = ", ".join(f"{key} = ?" for key in updates)
+            values = list(updates.values())
+            values.append(slug)
+            conn.execute(
+                f"UPDATE managed_configs SET {assignments} WHERE slug = ? COLLATE NOCASE",
+                values,
+            )
+            return conn.execute("SELECT * FROM managed_configs WHERE slug = ?", (slug,)).fetchone()
+
+    def set_managed_config_enabled(self, slug: str, enabled: bool, actor: str) -> sqlite3.Row | None:
+        now = utcnow_iso()
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM managed_configs WHERE slug = ? COLLATE NOCASE", (slug,)
+            ).fetchone()
+            if row is None:
+                return None
+            conn.execute(
+                "UPDATE managed_configs SET enabled = ?, updated_by = ?, updated_at = ? WHERE slug = ? COLLATE NOCASE",
+                (1 if enabled else 0, actor, now, slug),
+            )
+            return conn.execute("SELECT * FROM managed_configs WHERE slug = ?", (slug,)).fetchone()
+
+    def delete_managed_config(self, slug: str) -> bool:
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT slug FROM managed_configs WHERE slug = ? COLLATE NOCASE", (slug,)
+            ).fetchone()
+            if row is None:
+                return False
+            conn.execute(
+                "DELETE FROM managed_config_state WHERE slug = ? COLLATE NOCASE", (slug,)
+            )
+            conn.execute(
+                "DELETE FROM managed_configs WHERE slug = ? COLLATE NOCASE", (slug,)
+            )
+            return True
+
+    def get_managed_config_state(self, agent_id: str, slug: str):
+        with self.connection() as conn:
+            return conn.execute(
+                "SELECT * FROM managed_config_state WHERE agent_id = ? AND slug = ? COLLATE NOCASE",
+                (agent_id, slug),
+            ).fetchone()
+
+    def list_managed_config_state(self, agent_id: str | None = None) -> list[sqlite3.Row]:
+        with self.connection() as conn:
+            if agent_id:
+                return list(
+                    conn.execute(
+                        "SELECT * FROM managed_config_state WHERE agent_id = ?",
+                        (agent_id,),
+                    ).fetchall()
+                )
+            return list(conn.execute("SELECT * FROM managed_config_state").fetchall())
+
+    def record_managed_config_state(
+        self,
+        agent_id: str,
+        slug: str,
+        status: str,
+        *,
+        applied_at: str = "",
+        mode: str = "",
+        hash: str = "",
+        error: str = "",
+        detail: str = "",
+        conn: Any | None = None,
+    ) -> None:
+        now = utcnow_iso()
+        if conn is not None:
+            conn.execute(
+                """INSERT INTO managed_config_state
+                   (agent_id, slug, status, applied_at, mode, hash, error, detail)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(agent_id, slug) DO UPDATE SET
+                     status = excluded.status,
+                     applied_at = excluded.applied_at,
+                     mode = excluded.mode,
+                     hash = excluded.hash,
+                     error = excluded.error,
+                     detail = excluded.detail""",
+                (agent_id, slug, status, applied_at or now, mode, hash, error, detail),
+            )
+            return
+        with self.transaction() as conn:
+            conn.execute(
+                """INSERT INTO managed_config_state
+                   (agent_id, slug, status, applied_at, mode, hash, error, detail)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(agent_id, slug) DO UPDATE SET
+                     status = excluded.status,
+                     applied_at = excluded.applied_at,
+                     mode = excluded.mode,
+                     hash = excluded.hash,
+                     error = excluded.error,
+                     detail = excluded.detail""",
+                (
+                    agent_id,
+                    slug,
+                    status,
+                    applied_at or now,
+                    mode,
+                    hash,
+                    error,
+                    detail,
+                ),
+            )
+
     # ---- Agent profiles -------------------------------------------------
 
     def get_profile_by_id(self, profile_id: str) -> sqlite3.Row | None:
@@ -2568,6 +2861,12 @@ class Database:
                 "updated_at": now,
                 "completed_at": "",
             }
+
+    def list_agents(self) -> list[sqlite3.Row]:
+        with self.connection() as conn:
+            return list(
+                conn.execute("SELECT * FROM agents ORDER BY name COLLATE NOCASE").fetchall()
+            )
 
     def get_agent_rollout(self, rollout_id: str) -> dict[str, Any] | None:
         with self.connection() as conn:

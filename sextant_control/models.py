@@ -108,6 +108,38 @@ class PackageRuleIn(BaseModel):
     enabled: bool = True
 
 
+class ManagedConfigIn(BaseModel):
+    slug: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9-]{0,119}$")
+    name: str = Field(max_length=200)
+    description: str = Field(default="", max_length=2000)
+    path: str = Field(max_length=256)
+    target_user: str = Field(default="", max_length=128)
+    mode: str = Field(default="block", max_length=20)
+    scope: str = Field(default="all", max_length=20)
+    profile_id: str = Field(default="", max_length=64)
+    devices: list[str] = Field(default_factory=list, max_length=64)
+    content: str = Field(default="", max_length=1_000_000)
+    enabled: bool = True
+
+
+class ManagedConfigPatchIn(BaseModel):
+    slug: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9-]{0,119}$")
+    name: str | None = Field(default=None, max_length=200)
+    description: str | None = Field(default=None, max_length=2000)
+    path: str | None = Field(default=None, max_length=256)
+    target_user: str | None = Field(default=None, max_length=128)
+    mode: str | None = Field(default=None, max_length=20)
+    scope: str | None = Field(default=None, max_length=20)
+    profile_id: str | None = Field(default=None, max_length=64)
+    devices: list[str] | None = Field(default=None, max_length=64)
+    content: str | None = Field(default=None, max_length=1_000_000)
+    enabled: bool | None = Field(default=None)
+
+
+class ManagedConfigSyncIn(BaseModel):
+    slugs: list[str] = Field(default_factory=list, max_length=32)
+
+
 class AgentEnrollIn(BaseModel):
     enrollment_token: str = Field(min_length=16, max_length=512)
     hostname: str = Field(min_length=1, max_length=255)
@@ -152,6 +184,7 @@ class ProfileActions(BaseModel):
     allow_power: bool = True
     allow_service: bool = True
     allow_packages: bool = True
+    allow_managed_configs: bool = True
     allow_docker: bool = False
     allow_docker_exec: bool = False
     allow_docker_compose: bool = False

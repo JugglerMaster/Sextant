@@ -45,6 +45,7 @@ def cmd_enroll(args: argparse.Namespace) -> int:
         tags=tags,
         profile=getattr(args, "profile", "workstation"),
         allow_packages=not bool(getattr(args, "no_packages", False)),
+        allow_managed_configs=not bool(getattr(args, "no_managed_configs", False)),
         allow_self_update=not bool(getattr(args, "no_self_update", False)),
         allow_docker=bool(getattr(args, "allow_docker", False)),
         allow_docker_exec=bool(getattr(args, "allow_docker_exec", False)),
@@ -83,6 +84,7 @@ def cmd_enroll(args: argparse.Namespace) -> int:
         tags=tags,
         profile=getattr(args, "profile", "workstation"),
         allow_packages=not bool(getattr(args, "no_packages", False)),
+        allow_managed_configs=not bool(getattr(args, "no_managed_configs", False)),
         allow_self_update=not bool(getattr(args, "no_self_update", False)),
         allow_docker=bool(getattr(args, "allow_docker", False)),
         allow_docker_exec=bool(getattr(args, "allow_docker_exec", False)),
@@ -186,6 +188,7 @@ def build_parser() -> argparse.ArgumentParser:
     enroll.add_argument("--profile", default="workstation", help="Agent profile slug (default workstation)")
     enroll.add_argument("--allow-packages", action="store_true", help="Deprecated: package management is enabled by default")
     enroll.add_argument("--no-packages", action="store_true", help="Disable managed OS package actions locally")
+    enroll.add_argument("--no-managed-configs", action="store_true", help="Disable managed config actions locally")
     enroll.add_argument("--no-self-update", action="store_true", help="Disable agent self-update in the config")
     enroll.add_argument("--allow-docker", action="store_true", help="Enable read-only Docker discovery and inventory")
     enroll.add_argument("--allow-docker-exec", action="store_true", help="Reserved for Docker exec/console support")

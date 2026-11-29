@@ -40,6 +40,7 @@ class AgentConfig:
     allow_power: bool = True
     allow_service: bool = True
     allow_packages: bool = True
+    allow_managed_configs: bool = True
     allow_self_update: bool = True
     allow_docker: bool = False
     allow_docker_exec: bool = False

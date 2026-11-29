@@ -6,6 +6,32 @@ semantic versioning.
 
 ## [Unreleased]
 
+## [0.8.26] - 2026-11-29
+
+### Added
+
+- **Managed configs** (admin page, nav item, ADMIN_PAGES): text-based files
+  stored server-side (slug, path, target user, mode, scope, SHA-256/size), pinned
+  to every agent. Supports three modes — block (replace when changed or missing),
+  existence (create if missing), removal (delete if present) — and three scopes —
+  all machines, one profile, or a device list. Sync is operator-triggered:
+  `POST /api/managed-configs/sync` and
+  `/api/agents/{agent_id}/managed-configs/sync` queue one command per applicable
+  agent; the agent verifies SHA-256 over the authenticated channel and applies
+  atomically (0600, optional target-user chown). Admin CRUD via
+  `GET/POST/PUT/DELETE /api/managed-configs`, plus per-agent drift state in the
+  list API; agent-facing content endpoint for the agent to fetch and verify.
+- `GET /api/managed-configs/{slug}` — single config detail with content.
+- New server table `managed_configs` (slug, path, target_user, mode, scope,
+  profile_id, devices, content, sha256, size, enabled, created/updated_at) and
+  `managed_config_state` (agent_id, slug, status, applied_at, mode, hash, error,
+  detail) for per-agent drift tracking; sync result audit
+  `managed_configs.sync_result`.
+- Agent-local `allow_managed_configs` (default on) and server policy flag
+  `allow_managed_configs` (in `allow_packages`-style profile settings), gated per
+  profile — mirrors the custom-packages `allow_packages` pattern.
+
+
 ## [0.8.25] - 2026-11-28
 
 ### Added
