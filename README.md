@@ -91,6 +91,7 @@ way.
 - **Power control** — shutdown, reboot, and cancel scheduled power actions, per machine.
 - **Editable agent policy** — server-side tags, notes, watched services, and shell/power/service permissions; local agent policy can always restrict further.
 - **Audit log** — logins, failed logins, sessions, enrollments, wake packets, commands, user changes, and agent token changes.
+- **AI control via MCP** — an opt-in embedded MCP server (`sextant[mcp]`) for AI assistants to inspect the fleet, dispatch non-destructive commands, wake-on-LAN packets, and run the repository test suite. Admins choose to enable it on the **Settings -> MCP** tab; AI clients connect through the `/mcp/auth` handoff page and hold short-lived, lifetime-bounded bearer tokens. Every call re-verifies the user's role and is audited. See [MCP](docs/MCP.md).
 - **Enrollment security** — one-time enrollment tokens; per-agent bearer tokens stored only as SHA-256 hashes; token rotation, re-enrollment deduplication, and agent revocation.
 - **No inbound agent ports** — only outbound HTTPS from each agent.
 
@@ -238,6 +239,9 @@ All server configuration is environment variables. The common ones:
 | `SEXTANT_DOCKER_CONSOLE_MAX_SESSIONS` | `2` | Concurrent consoles per agent |
 | `SEXTANT_DOCKER_CONSOLE_MAX_INPUT_BYTES` | `65536` | Pending stdin cap per session |
 | `SEXTANT_DOCKER_CONSOLE_MAX_OUTPUT_BYTES` | `1048576` | Buffered output cap per session |
+| `SEXTANT_MCP_ENABLED` | unset (follows dashboard toggle) | `0`/`false`/`off`/`no` shuts the MCP surface off entirely; any other truthy string enables it (subject to the dashboard toggle) |
+| `SEXTANT_MCP_TOKEN_TTL_MINUTES` | `60` | Lifetime of bearer tokens minted at `/mcp/auth` |
+| `SEXTANT_MCP_TEST_CHECKOUT` | unset | Dev checkout used by the `tests_run_suite` MCP tool |
 | `SEXTANT_STORE_ENABLED` | `1` | Enable the package store |
 | `SEXTANT_STORE_MAX_BLOB_MB` | `512` | Per-artifact upload limit |
 | `SEXTANT_STORE_MAX_TOTAL_GB` | `20` | Total store quota |
@@ -272,6 +276,7 @@ See [deploy/sextant.env.example](deploy/sextant.env.example) for a deployment te
 - [Domain management plan](docs/DOMAIN_MANAGEMENT.md)
 - [SPNEGO / Integrated Windows Authentication plan](docs/SPNEGO.md)
 - [System settings (server, domain, domain login, SSH)](docs/SYSTEM_SETTINGS.md)
+- [MCP — AI control and AI-assisted tests](docs/MCP.md)
 - [Agent domain join (Windows and Linux)](docs/DOMAIN_JOIN.md)
 - [Samba AD domain setup](docs/SAMBA_AD.md)
 - [Domain management plan](docs/DOMAIN_MANAGEMENT.md)

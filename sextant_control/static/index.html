@@ -866,6 +866,7 @@
           <button class="tab nav-admin" data-settings-tab="domain" type="button">Domain &amp; directory</button>
           <button class="tab nav-admin" data-settings-tab="domain-login" type="button">Domain login</button>
           <button class="tab nav-admin" data-settings-tab="ssh" type="button">SSH</button>
+          <button class="tab nav-admin" data-settings-tab="mcp" type="button">MCP</button>
         </nav>
 
         <div class="settings-tab-panel" data-settings-panel="profile">
@@ -1034,6 +1035,28 @@
                 <button class="button button-secondary" id="ssh-settings-test" type="button">Test key</button>
               </div>
             </form>
+          </article>
+        </div>
+
+        <div class="settings-tab-panel" data-settings-panel="mcp" hidden>
+          <article class="panel">
+            <div class="panel-head">
+              <div><p class="eyebrow">AI control</p><h2>MCP server</h2></div>
+              <span class="form-hint" id="mcp-settings-status" aria-live="polite"></span>
+            </div>
+            <form id="mcp-settings-form" class="form-stack">
+              <label class="checkbox-row">
+                <input type="checkbox" name="enabled" id="mcp-enabled">
+                <span>Enable the embedded MCP server for AI clients (inspection and fleet control tools)</span>
+              </label>
+              <p class="form-hint" id="mcp-sdk-status"></p>
+              <dl class="detail-list" id="mcp-detail-list"></dl>
+              <p class="form-error" id="mcp-settings-error" role="alert"></p>
+              <div class="section-toolbar">
+                <button class="button button-primary" type="submit">Save MCP settings</button>
+              </div>
+            </form>
+            <p class="form-hint">AI clients sign in at the <a href="/mcp/auth" target="_blank" rel="noopener">MCP handoff page</a>, which issues a lifetime-bounded bearer token. Point the client at <strong><code id="mcp-url">/mcp</code></strong>.</p>
           </article>
         </div>
       </section>

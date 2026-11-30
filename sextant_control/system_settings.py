@@ -293,6 +293,7 @@ def normalize_patch(
         "domain": dict(current.get("domain") or {}),
         "ssh": dict(current.get("ssh") or {}),
         "domain_login": dict(current.get("domain_login") or {}),
+        "mcp": dict(current.get("mcp") or {}),
     }
     secrets: dict[str, Any] = {}
 
@@ -455,6 +456,13 @@ def normalize_patch(
             else:
                 merged["domain_login"][key] = _as_bool(raw[key])
 
+    if "mcp" in patch:
+        raw = patch["mcp"] or {}
+        if not isinstance(raw, dict):
+            raise ValueError("MCP settings must be an object.")
+        if "enabled" in raw:
+            merged["mcp"]["enabled"] = _as_bool(raw["enabled"])
+
     return merged, secrets
 
 
@@ -549,6 +557,12 @@ def serialize(
             "public_key": key_info["public_key"],
         },
         "domain_login": domain_login_policy(stored),
+        "mcp": {
+            "enabled": bool((stored or {}).get("mcp", {}).get("enabled")),
+            "sdk_available": importlib.util.find_spec("mcp") is not None,
+            "tests_available": bool(str(getattr(base, "mcp_test_checkout", "") or "").strip()),
+            "tests_checkout": str(getattr(base, "mcp_test_checkout", "") or "").strip(),
+        },
         "meta": {
             "ldap3_available": importlib.util.find_spec("ldap3") is not None,
             "updated_at": updated_at,

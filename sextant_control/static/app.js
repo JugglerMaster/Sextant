@@ -7501,7 +7501,7 @@ function settingsTabs() {
 function renderSettingsTabs() {
   const admin = Boolean(state.permissions.admin);
   const allowed = new Set(
-    admin ? ["profile", "server", "domain", "domain-login", "ssh"] : ["profile"],
+    admin ? ["profile", "server", "domain", "domain-login", "ssh", "mcp"] : ["profile"],
   );
   let active = state.settingsTab || "profile";
   if (!allowed.has(active)) active = "profile";
@@ -8191,6 +8191,7 @@ function renderSettings() {
   renderDomainSettings(data);
   renderDomainLoginSettings(data);
   renderSshSettings(data);
+  renderMcpSettings(data);
 }
 
 function renderServerSettings(data) {
@@ -8209,6 +8210,32 @@ function renderServerSettings(data) {
     "server-settings-meta",
     `Data directory: ${server.data_dir || "—"} · version ${state.settings?.version || "—"}`,
   );
+}
+
+function renderMcpSettings(data) {
+  const form = $("mcp-settings-form");
+  if (!form) return;
+  const mcp = data?.mcp || {};
+  form.elements.enabled.checked = Boolean(mcp.enabled);
+  setText("mcp-settings-status", settingsUpdatedLabel(data));
+  const sdkLabel = $("mcp-sdk-status");
+  if (sdkLabel) {
+    sdkLabel.textContent = mcp.sdk_available
+      ? "SDK available — the MCP server can be enabled."
+      : "The sextant[mcp] extra is not installed on this server (pip install sextant[mcp]) — the toggle is kept off and will be refused.";
+  }
+  const detail = $("mcp-detail-list");
+  if (detail) {
+    clear(detail);
+    const entries = [
+      ["Handoff page", "/mcp/auth"],
+      ["Tests tool", mcp.tests_available ? `Enabled (checkout ${mcp.tests_checkout})` : "Not configured (SEXTANT_MCP_TEST_CHECKOUT is empty)"],
+      ["Session behavior", "Every tool call re-verifies the user's role and audits the call"],
+    ];
+    for (const [key, value] of entries) {
+      detail.append(h("dt", {}, key), h("dd", {}, value));
+    }
+  }
 }
 
 function renderDomainSettings(data) {
@@ -8619,6 +8646,29 @@ async function saveSshSettings(event) {
     );
   } catch (error) {
     settingsFormError("ssh-settings-error", error);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+async function saveMcpSettings(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector('button[type="submit"]');
+  if (button) button.disabled = true;
+  setText("mcp-settings-error", "");
+  try {
+    const data = await api("/api/system/settings", {
+      method: "PATCH",
+      body: {
+        mcp: { enabled: form.elements.enabled.checked },
+      },
+    });
+    state.systemSettings = data;
+    renderSettings();
+    toast("MCP settings saved.");
+  } catch (error) {
+    settingsFormError("mcp-settings-error", error);
   } finally {
     if (button) button.disabled = false;
   }
@@ -11648,6 +11698,7 @@ function wireEvents() {
   $("domain-login-form")?.addEventListener("submit", saveDomainLoginPolicy);
   $("domain-login-push")?.addEventListener("click", pushDomainLoginPolicy);
   $("ssh-settings-form")?.addEventListener("submit", saveSshSettings);
+  $("mcp-settings-form")?.addEventListener("submit", saveMcpSettings);
   $("domain-settings-test")?.addEventListener("click", testDomainSettings);
   $("ssh-settings-test")?.addEventListener("click", testSshSettings);
   $("server-settings-restart")?.addEventListener("click", restartForSettings);

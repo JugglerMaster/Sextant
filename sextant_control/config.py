@@ -245,6 +245,8 @@ class Settings:
     windows_install_timeout_seconds: int = 600
     discovery: DiscoverySettings = field(default_factory=DiscoverySettings)
     extra: dict = field(default_factory=dict)
+    mcp_token_ttl_minutes: int = 60
+    mcp_test_checkout: str = ""
 
     @property
     def database_path(self) -> Path:
@@ -447,6 +449,8 @@ class Settings:
                 env.get("SEXTANT_WINDOWS_INSTALL_TIMEOUT_SECONDS"), 600, 60, 3600
             ),
             discovery=DiscoverySettings.from_env(env),
+            mcp_token_ttl_minutes=_int(env.get("SEXTANT_MCP_TOKEN_TTL_MINUTES"), 60, 1),
+            mcp_test_checkout=env.get("SEXTANT_MCP_TEST_CHECKOUT", "").strip(),
         )
 
 

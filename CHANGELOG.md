@@ -4,7 +4,41 @@ All notable changes to Sextant are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 semantic versioning.
 
-## [Unreleased]
+## [0.8.27] - 2026-11-29
+
+### Added
+
+- **MCP support for AI control and AI-assisted tests** — an opt-in embedded
+  MCP server (`sextant[mcp]` extra, at `/mcp` in the same FastAPI app) for AI
+  assistants to drive the fleet control surface under operators' RBAC and the
+  same auth/TLS termination.
+
+  - Dashboard **Settings -> MCP** tab: enable toggle, SDK/tests status, and the
+    handoff page link. The toggle is stored in SQLite; the `SEXTANT_MCP_ENABLED`
+    env var shuts the surface off entirely regardless of the toggle.
+  - Streamable HTTP sub-app at `/mcp` with the official `mcp` SDK (2.3+), same
+    host/auth/CSRF handling as the rest of the app; RBAC is re-verified on every
+    tool call and every call is audited.
+  - Tools: `inspect_fleet`, `inspect_agent`, `inspect_notifications` (admin),
+    `inspect_docker`, `inspect_discovery`, `dispatch_command` (safe `refresh`/
+    `service` kinds only, operator), `dispatch_wol` (operator),
+    `tests_run_suite` (pytest + jsdom UI smoke test, operator).
+  - Handoff page at `/mcp/auth`: signs in with the same cookie/CSRF contract, issues a
+    short-lived HMAC-signed bearer token (lifetime bounded by
+    `SEXTANT_MCP_TOKEN_TTL_MINUTES`, default 60 minutes). The token is last-line
+    auth, not a dashboard session.
+  - No MCP history table; all calls route through the existing audit log.
+  - Destructive kinds (shell/power/reboot/shutdown, package sync, managed
+    configs, updates, enrollment, user management, destructive commands, login
+    flows) are not exposed.
+
+### Changed
+
+- `serialize_system_settings` and `normalize_patch` now persist an `mcp` section
+  (`enabled` boolean); `PATCH /api/system/settings` accepts it and audits the
+  change the same way as other sections.
+- Test-only fixes: per-test `app.state.db` references in `server.py`
+  (handoff routes and the MCP gate) so tests can seed per-test settings.
 
 ## [0.8.26] - 2026-11-29
 

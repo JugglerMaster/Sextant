@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -31,6 +31,7 @@ from . import __version__
 from . import remote_install
 from . import selfupdate
 from . import updates
+from . import mcp_server as _mcp
 from . import windows_remote
 from .config import Settings
 from .db import Database, DEFAULT_PROFILES, dumps, loads, parse_iso, utcnow, utcnow_iso
@@ -964,6 +965,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(_app: FastAPI) -> Any:
         await notification_service.start()
         _app.state.discovery_manager.start()
+        _app.state.mcp_sub_app = None
         sweep_thread = threading.Thread(
             target=_rollout_sweep_loop,
             args=(_app.state.db, settings),
@@ -971,7 +973,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         sweep_thread.start()
         try:
-            yield
+            if _mcp.is_available():
+                try:
+                    mcp_runtime = _mcp.McpRuntime(
+                        _app,
+                        dashboard_payload=dashboard_payload,
+                        queue_command=queue_command,
+                        send_agent_wake=send_agent_wake,
+                        notification_to_dict=_notification_to_dict,
+                    )
+                    mcp_session_manager, mcp_sub_app = _mcp.build_mcp_server(mcp_runtime)
+                    _app.state.mcp_sub_app = mcp_sub_app
+                    async with mcp_session_manager.run():
+                        yield
+                finally:
+                    _app.state.mcp_sub_app = None
+            else:
+                yield
         finally:
             _app.state.discovery_manager.stop()
             await notification_service.stop()
@@ -1790,7 +1808,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             target="system",
             detail={
                 "sections": sorted(
-                    key for key in payload if key in {"server", "domain", "ssh", "domain_login"}
+                    key for key in payload if key in {"server", "domain", "ssh", "domain_login", "mcp"}
                 ),
                 "domain_enabled": bool(merged.get("domain", {}).get("enabled")),
                 "ssh_source": merged.get("ssh", {}).get("source", ""),
@@ -9705,6 +9723,209 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             media_type="text/csv",
             headers={"Content-Disposition": 'attachment; filename="sextant-audit.csv"'},
         )
+
+    # ─── MCP handoff (browser-facing) ──────────────────────────────────────
+    # GET /mcp/auth — consent page. POST /mcp/auth — issues a bearer token.
+    # The guard only covers /api/, so these routes do their own session + CSRF
+    # checks (SameSite=strict cookie is Same-Origin-only).
+    def _mcp_handoff_state() -> dict[str, Any]:
+        row = app.state.db.get_system_settings()
+        values = loads(row["values_json"], {}) if row is not None else {}
+        if not isinstance(values, dict):
+            values = {}
+        allowed, reason = _mcp.mcp_access_allowed(app.state.settings, values)
+        return {"allowed": allowed, "reason": reason}
+
+    def _mcp_handoff_page(user: dict[str, Any] | None) -> str:
+        state = _mcp_handoff_state()
+        if not state["allowed"]:
+            reason = state["reason"] or "MCP control is disabled."
+            return (
+                "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+                "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+                "<title>Sextant MCP handoff</title>"
+                "<style>body{margin:0;background:#0e141c;color:#e6edf3;font-family:system-ui,-apple-system,sans-serif}"
+                "main{max-width:640px;margin:0 auto;padding:48px 20px 80px}"
+                ".card{background:#151c28;border:1px solid #232d3f;border-radius:14px;padding:28px}"
+                "h1{font-size:22px;margin:6px 0 12px}p{line-height:1.6;color:#9fb1c3;font-size:14px}"
+                ".eyebrow{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:#58d0a7;margin:0}"
+                ".reason{font-size:13px;color:#f3b6a0;border-left:3px solid #e06c4e;padding:10px 14px;border-radius:8px;background:#1d1512;margin:18px 0}"
+                "a.btn{display:inline-block;padding:11px 22px;border-radius:8px;background:#58d0a7;color:#0b1118;text-decoration:none;font-weight:700}"
+                "</style></head><body><main><div class=\"card\">"
+                "<p class=\"eyebrow\">Sextant — MCP handoff</p>"
+                "<h1>MCP control is unavailable</h1>"
+                "<p>The MCP server is not currently available for AI clients.</p>"
+                "<p class=\"reason\">" + reason + "</p>"
+                "</div></main></body></html>"
+            )
+        form_csrf = (user or {}).get("csrf", "") or ""
+        name = (user or {}).get("display_name") or (user or {}).get("username") or "you"
+        role = (user or {}).get("role") or "viewer"
+        ttl = app.state.settings.mcp_token_ttl_minutes
+        role_warning = (
+            "<p class=\"warn\" style=\"font-size:13px;color:#f3b6a0;border-left:3px solid #e06c4e;padding:10px 14px;border-radius:8px;background:#1d1512;margin:14px 0\">"
+            "You are a viewer — the token only allows inspection; dispatch_command/dispatch_wol will be forbidden."
+            "</p>"
+            if role == "viewer"
+            else ""
+        )
+        return (
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+            "<title>Sextant MCP handoff</title>"
+            "<style>body{margin:0;background:#0e141c;color:#e6edf3;font-family:system-ui,-apple-system,sans-serif}"
+            "main{max-width:640px;margin:0 auto;padding:48px 20px 80px}"
+            ".card{background:#151c28;border:1px solid #232d3f;border-radius:14px;padding:28px}"
+            "h1{font-size:22px;margin:6px 0 12px}p{line-height:1.6;color:#9fb1c3;font-size:14px}"
+            ".eyebrow{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:#58d0a7;margin:0}"
+            ".role{display:inline-block;padding:4px 10px;border-radius:6px;background:#1f2d3b;color:#8ee0c7;font-weight:600;font-size:12px}"
+            ".form-row{display:flex;align-items:center;gap:14px;margin-top:18px}"
+            "button{cursor:pointer;padding:12px 24px;border:none;border-radius:8px;background:#58d0a7;color:#0b1118;font-weight:700;font-size:15px}"
+            "button:hover{background:#7ce7bd}"
+            "</style></head><body><main><div class=\"card\">"
+            "<p class=\"eyebrow\">Sextant — MCP handoff</p>"
+            "<h1>Allow the AI agent to control the fleet?</h1>"
+            "<p>You are signing in as <strong>" + name + "</strong></p>"
+            "<p>Role: <span class=\"role\">" + role + "</span> — the token runs as " + role + " and every tool call is audited.</p>"
+            + role_warning
+            + "<p>The token expires in <strong>" + str(ttl) + " minutes</strong>. AI clients use the bearer token; the fleet is unchanged until they call a tool.</p>"
+            "<form id=\"token-form\" method=\"post\" action=\"/mcp/auth\">"
+            "<input type=\"hidden\" name=\"csrf\" value=\"" + form_csrf + "\">"
+            "<div class=\"form-row\"><button class=\"button\" type=\"submit\">Allow access and issue token</button></div>"
+            "</form></div></main></body></html>"
+        )
+
+    @app.get("/mcp/auth", include_in_schema=False)
+    def mcp_auth_get(request: Request):
+        try:
+            user = authenticated_user(request, app.state.db, app.state.settings)
+        except HTTPException:
+            return RedirectResponse(url="/", status_code=302)
+        return HTMLResponse(_mcp_handoff_page(user), headers={"Cache-Control": "no-store"})
+
+    @app.post("/mcp/auth", include_in_schema=False)
+    def mcp_auth_post(request: Request):
+        try:
+            user = authenticated_user(request, app.state.db, app.state.settings)
+        except HTTPException:
+            return RedirectResponse(url="/", status_code=302)
+        # Accept an x-csrf-token header or a hidden form field (or JSON body).
+        supplied = request.headers.get("x-csrf-token")
+        if not supplied:
+            try:
+                body = request.body()
+            except Exception:
+                body = b""
+            if body:
+                ctype = request.headers.get("content-type", "")
+                if "application/json" in ctype:
+                    import json as _json
+                    try:
+                        payload = _json.loads(body)
+                        if isinstance(payload, dict):
+                            supplied = payload.get("csrf")
+                    except Exception:
+                        supplied = None
+                else:
+                    try:
+                        from urllib.parse import parse_qsl
+                        form = dict(parse_qsl(body.decode("utf-8", errors="ignore")))
+                        supplied = form.get("csrf")
+                    except Exception:
+                        supplied = None
+        if not supplied:
+            return HTMLResponse(
+                "<!doctype html><html><body><main><p>Missing CSRF token.</p></main></body></html>",
+                status_code=403,
+                headers={"Cache-Control": "no-store"},
+            )
+        if not hmac.compare_digest(str(supplied), str(user.get("csrf") or "")):
+            return HTMLResponse(
+                "<!doctype html><html><body><main><p>Invalid CSRF token.</p></main></body></html>",
+                status_code=403,
+                headers={"Cache-Control": "no-store"},
+            )
+        state = _mcp_handoff_state()
+        if not state["allowed"]:
+            return HTMLResponse(_mcp_handoff_page(user), status_code=403, headers={"Cache-Control": "no-store"})
+        token, exp = _mcp.mint_mcp_token(
+            app.state.settings.secret_key,
+            str(user["username"]),
+            ttl_minutes=app.state.settings.mcp_token_ttl_minutes,
+        )
+        app.state.db.audit(
+            actor=user["username"],
+            action="mcp.token_issued",
+            target="mcp",
+            detail={"expires_at_epoch": exp, "ttl_minutes": app.state.settings.mcp_token_ttl_minutes},
+            ip=client_ip(request, app.state.settings.trust_proxy),
+        )
+        base = str(app.state.settings.public_url or "").rstrip("/")
+        return HTMLResponse(
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+            "<title>Sextant — MCP token issued</title>"
+            "<style>body{margin:0;background:#0e141c;color:#e6edf3;font-family:system-ui,-apple-system,sans-serif}"
+            "main{max-width:640px;margin:0 auto;padding:48px 20px 80px}"
+            ".card{background:#151c28;border:1px solid #232d3f;border-radius:14px;padding:28px}"
+            "h1{font-size:22px;margin:6px 0 12px}p{line-height:1.6;color:#9fb1c3;font-size:14px}"
+            ".token{display:block;padding:12px;border-radius:8px;background:#0a0f17;border:1px solid #232d3f;word-break:break-all;font-family:monospace;font-size:11px;color:#8ee0c7}"
+            ".snippet{display:block;padding:12px;border-radius:8px;background:#0a0f17;border:1px solid #232d3f;font-family:monospace;font-size:12px}"
+            "@media (max-width:520px){p{font-size:13px}}</style></head><body><main><div class=\"card\">"
+            "<p class=\"eyebrow\" style=\"font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:#58d0a7;margin:0\">Sextant — MCP handoff</p>"
+            "<h1>Bearer token issued</h1>"
+            "<p>The AI client can connect to <strong>" + base + "/mcp/</strong>. Paste the bearer token below into the client's Authorization header.</p>"
+            "<p style=\"margin:18px 0 8px;font-size:13px;color:#cfe0ed\">Bearer token</p>"
+            "<span class=\"token\">" + token + "</span>"
+            "<p style=\"margin:22px 0 8px;font-size:13px;color:#cfe0ed\">Client config snippet</p>"
+            "<span class=\"snippet\">POST " + base + "/mcp/<br>Accept: application/json, text/event-stream<br>Content-Type: application/json<br>Authorization: Bearer " + token + "</span>"
+            "<p style=\"margin-top:18px;font-size:12px\">Token expires in " + str(app.state.settings.mcp_token_ttl_minutes) + " minutes. Paste it into the AI client's Authorization header — it is shown here once and never stored.</p>"
+            "</div></main></body></html>",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    # ─── Static gate for /mcp ──────────────────────────────────────────
+    # Dispatches to the live sub-app (rebuilt fresh per app lifespan) and
+    # refuses with a clean error when MCP is disabled or the SDK is missing.
+    import json as _json
+
+    class _MCPGate:
+        async def __call__(self, scope, receive, send) -> None:
+            if scope["type"] != "http":
+                return
+            row = app.state.db.get_system_settings()
+            values = loads(row["values_json"], {}) if row is not None else {}
+            if not isinstance(values, dict):
+                values = {}
+            allowed, reason = _mcp.mcp_access_allowed(app.state.settings, values)
+            if not allowed:
+                body = _json.dumps({"detail": reason}).encode("utf-8")
+                await send({
+                    "type": "http.response.start",
+                    "status": 403,
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"content-length", str(len(body)).encode("ascii")),
+                    ],
+                })
+                await send({"type": "http.response.body", "body": body})
+                return
+            sub = app.state.mcp_sub_app
+            if sub is None:
+                body = _json.dumps({"detail": "MCP server is not running."}).encode("utf-8")
+                await send({
+                    "type": "http.response.start",
+                    "status": 503,
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"content-length", str(len(body)).encode("ascii")),
+                    ],
+                })
+                await send({"type": "http.response.body", "body": body})
+                return
+            await sub(scope, receive, send)
+
+    app.mount("/mcp", _MCPGate())
 
     return app
 
