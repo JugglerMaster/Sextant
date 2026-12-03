@@ -9,8 +9,8 @@
     "test:visual:install": "playwright install chromium"
   },
   "devDependencies": {
-    "@axe-core/playwright": "^4.14.0",
-    "@playwright/test": "^1.65.0",
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.65.1",
     "jsdom": "^24.1.3"
   }
 }
