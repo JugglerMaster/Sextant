@@ -830,7 +830,7 @@ joins even though `systemctl status` looks healthy.
 | Symptom | Check |
 |---|---|
 | Windows cannot join the domain | Client DNS points at the DC; SRV records resolve; clock skew < 5 min; firewall; Samba version |
-| `kinit` fails | `/etc/krb5.conf` copied; DNS; clock; realm case |
+| `kinit` fails | `/etc/krb5.conf` copied; DNS; clock; realm case; a `host/…` service principal cannot request a TGT — see "Service principals and `kinit`" below |
 | LDAPS connection fails | Port 636; cert SAN; CA bundle; `tls enabled`; restart |
 | Sextant returns 503 | LDAPS reachability; `SEXTANT_LDAP_CA_CERT`; bind DN/password |
 | Sextant returns 401 | User filter; password; duplicate entries; wrong `sAMAccountName` |
@@ -840,6 +840,37 @@ joins even though `systemctl status` looks healthy.
 | `samba-ad-dc` will not start | Unit masked; `smbd`/`nmbd`/`winbind` conflict; `testparm`; journal |
 | SYSVOL ACL errors | `samba-tool ntacl sysvolcheck`; `samba-tool ntacl sysvolreset` |
 | `samba-tool` asks for credentials | `kinit administrator@REALM` or pass `-U Administrator` |
+
+### Service principals and `kinit`
+
+`kinit` treats account principals and service principals differently:
+
+```bash
+sudo kinit -k 'fileserver$@CORP.EXAMPLE.COM'       # machine account: OK
+sudo kinit -k 'host/fileserver@CORP.EXAMPLE.COM'   # fails: Client not found
+kvno host/fileserver                                # OK: service ticket
+```
+
+`kinit -k 'host/...'` fails with `Client 'host/...' not found in Kerberos
+database` while `kvno host/...` succeeds. That is expected, not a
+misconfiguration. The KDC resolves an AS-REQ (TGT) client only by account name —
+`userPrincipalName` on a `user` object, with a `$`-suffix fallback for
+single-component names. A `host/…` service principal is not an account, so it
+cannot request a TGT. Service principals are resolved on the TGS (server) path,
+where `host/fileserver` matches the computer object, so `kvno` and inbound service
+tickets (CIFS, SPNEGO) work.
+
+Consequences:
+
+- To get a machine ticket, use the computer account:
+  `sudo kinit -k -t /etc/krb5.keytab 'fileserver$@CORP.EXAMPLE.COM'`.
+- Bare `kinit -k` with no principal picks a default that, on Samba-joined hosts,
+  can land on the `host/…` SPN and fail. Pass the machine account explicitly, or
+  set `default_client` in `/etc/krb5.conf`.
+- The `host/…` and `RestrictedKrbHost/…` keytab entries exist so the host can
+  *serve* Kerberos tickets, not to authenticate as a client.
+- Sextant is unaffected: SSSD binds as the machine account and Sextant login uses
+  an LDAPS simple bind, so neither needs a `host/…` TGT.
 
 ---
 
