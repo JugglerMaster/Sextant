@@ -154,7 +154,7 @@ the source of truth for saved views.
 | `GET` | `/api/agents/{id}/history?hours=24&points=200` | any | Gap-aware telemetry history (1–720 hours, 10–1000 buckets) |
 | `GET` | `/api/agents/{id}/events?hours=24&limit=100` | any | Persistent state-change events, newest first (1–720 hours, 1–500 events) |
 | `POST` | `/api/agents/{id}/alerts/{key}/ack` | operator | Acknowledge the current alert incident |
-| `POST` | `/api/agents/{id}/alerts/{key}/snooze` | operator | Snooze the current alert incident (5–10080 minutes) |
+| `POST` | `/api/agents/{id}/alerts/{key}/snooze` | operator | Snooze the current alert incident (5–43200 minutes, i.e. up to 30 days) |
 | `DELETE` | `/api/agents/{id}/alerts/{key}` | operator | Clear the acknowledgement/snooze on the current incident |
 | `PATCH` | `/api/agents/{id}` | admin | Edit tags, notes, watched services, action policy |
 | `POST` | `/api/agents/{id}/commands` | operator | Queue a command |

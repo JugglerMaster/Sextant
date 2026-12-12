@@ -36,6 +36,7 @@ try:  # The MCP SDK is an optional extra - import lazily so the package works
 except ImportError:  # pragma: no cover - exercised by production installs
     _MCP_AVAILABLE = False
 
+from . import __version__ as _PACKAGE_VERSION
 from .config import Settings
 from .db import Database
 from .views import (
@@ -144,24 +145,30 @@ def verify_mcp_token(token: str, secret_key: str) -> dict[str, Any] | None:
     return payload
 
 
-class MCPBearerVerifier(TokenVerifier):
-    """Verifier implementing the MCP ``TokenVerifier`` protocol."""
+# Only define the verifier when the SDK is importable: ``server.py`` imports
+# this module unconditionally, and a module-level reference to ``TokenVerifier``
+# would crash the whole package (and the self-update health check) on hosts
+# without the optional ``mcp`` extra.
+if _MCP_AVAILABLE:
 
-    def __init__(self, secret_key: str) -> None:
-        self.secret_key = secret_key
+    class MCPBearerVerifier(TokenVerifier):
+        """Verifier implementing the MCP ``TokenVerifier`` protocol."""
 
-    async def verify_token(self, token: str) -> AccessToken | None:
-        payload = verify_mcp_token(token, self.secret_key)
-        if payload is None:
-            return None
-        return AccessToken(
-            token=token,
-            client_id="sextant-mcp",
-            scopes=[TOKEN_PURPOSE],
-            expires_at=int(payload["exp"]),
-            subject=payload["sub"],
-            claims={"iss": "sextant"},
-        )
+        def __init__(self, secret_key: str) -> None:
+            self.secret_key = secret_key
+
+        async def verify_token(self, token: str) -> AccessToken | None:
+            payload = verify_mcp_token(token, self.secret_key)
+            if payload is None:
+                return None
+            return AccessToken(
+                token=token,
+                client_id="sextant-mcp",
+                scopes=[TOKEN_PURPOSE],
+                expires_at=int(payload["exp"]),
+                subject=payload["sub"],
+                claims={"iss": "sextant"},
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -556,7 +563,7 @@ def build_mcp_server(runtime: McpRuntime) -> tuple[Any, Any]:
             "commands and wake packets to the fleet. Tool calls are audited server-side. "
             "Never invent information the tools do not provide."
         ),
-        version="0.8.27",
+        version=_PACKAGE_VERSION,
         token_verifier=MCPBearerVerifier(runtime.settings().secret_key),
         auth=auth_settings,
     )

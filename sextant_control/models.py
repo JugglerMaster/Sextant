@@ -840,7 +840,8 @@ class AgentWakeIn(BaseModel):
 
 
 class AlertSnoozeIn(BaseModel):
-    minutes: int = Field(ge=5, le=10080)
+    # 5 minutes to 30 days; the dashboard offers whole-day presets up to 30.
+    minutes: int = Field(ge=5, le=43200)
 
 
 class WakeTargetIn(BaseModel):

@@ -4,6 +4,37 @@ All notable changes to Sextant are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 semantic versioning.
 
+## [0.8.28] - 2026-12-12
+
+### Fixed
+
+- **Server self-update no longer dies in the staged-venv health check on hosts
+  without the `mcp` extra.** `sextant_control.mcp_server` defined
+  `MCPBearerVerifier(TokenVerifier)` at module level, but `TokenVerifier` is
+  only imported when the optional MCP SDK is present. Because `server.py`
+  imports that module unconditionally, the `sextant --help` health check of a
+  freshly staged release venv crashed with `NameError: TokenVerifier` on hosts
+  that had not installed `mcp`, silently aborting every update ("Update now"
+  never changed the running version). The verifier class is now defined only
+  when the SDK is importable, and `stage_venv` carries an installed `mcp`
+  extra into the new release venv alongside `ldap3`/`winrm`.
+- The embedded MCP server reports the real package version instead of a
+  hardcoded one.
+
+### Changed
+
+- **Alert snooze is now offered in days, and snoozed alerts are truly hidden.**
+  The alert center and machine drawer replace the minutes-based `prompt()`
+  with a proper dialog offering day presets (1/3/7/14/30 days) plus a custom
+  days field, and the server-side cap rises from 10080 to 43200 minutes
+  (30 days). Snoozed alerts are hidden by default in the alert center and
+  drawer; a "Show N snoozed alerts" toggle reveals them so they stay
+  reviewable and clearable, and they become active again automatically when
+  the snooze expires.
+- Test-only fix: `test_session_cookie_uid_must_match_session_row` now replaces
+  the session cookie in the httpx jar instead of appending a second cookie of
+  the same name, so the forged-cookie path is actually exercised.
+
 ## [0.8.27] - 2026-11-29
 
 ### Added

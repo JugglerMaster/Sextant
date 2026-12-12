@@ -16,6 +16,8 @@ const state = {
   terminals: {},
   resetUser: null,
   sessionsUser: null,
+  snoozeTarget: null,
+  showSnoozedAlerts: false,
   pollTimer: null,
   eventSource: null,
   loadingDashboard: false,
@@ -1707,7 +1709,7 @@ function alertRow(agent, alert, showAgent = false) {
   if (state.permissions.operate) {
     if (active) {
       actions.push(button("Acknowledge", "button-secondary button-small", () => acknowledgeAlert(agent.id, alert.key)));
-      actions.push(button("Snooze", "button-ghost button-small", () => snoozeAlert(agent.id, alert.key)));
+      actions.push(button("Snooze", "button-ghost button-small", () => openSnoozeDialog(agent, alert)));
     } else {
       actions.push(button("Clear", "button-ghost button-small", () => clearAlert(agent.id, alert.key)));
     }
@@ -1754,24 +1756,20 @@ async function acknowledgeAlert(agentId, alertKey) {
   }
 }
 
-async function snoozeAlert(agentId, alertKey) {
-  const answer = window.prompt("Snooze this alert for how many minutes? (5–10080)", "60");
-  if (answer === null) return;
-  const minutes = Number(answer);
-  if (!Number.isInteger(minutes) || minutes < 5 || minutes > 10080) {
-    toast("Snooze must be between 5 and 10080 minutes.", "error");
-    return;
-  }
-  try {
-    await api(`/api/agents/${encodeURIComponent(agentId)}/alerts/${encodeURIComponent(alertKey)}/snooze`, {
-      method: "POST",
-      body: { minutes },
-    });
-    toast(`Alert snoozed for ${minutes} minutes.`);
-    await loadDashboard(true);
-  } catch (error) {
-    toast(error.message, "error");
-  }
+function openSnoozeDialog(agent, alert) {
+  state.snoozeTarget = { agentId: agent.id, alertKey: alert.key };
+  const form = $("snooze-form");
+  form.reset();
+  form.elements.days.value = "7";
+  setText("snooze-message", alert.message);
+  setText("snooze-error", "");
+  $("snooze-dialog").showModal();
+}
+
+function toggleSnoozedAlerts() {
+  state.showSnoozedAlerts = !state.showSnoozedAlerts;
+  renderAlertCenter();
+  if (state.detailAgent && !$("agent-drawer").hidden) renderDrawer();
 }
 
 async function clearAlert(agentId, alertKey) {
@@ -1791,19 +1789,39 @@ function renderAlertCenter() {
   const list = $("alert-center-list");
   if (!sectionEl || !list) return;
   const agents = (state.dashboard?.agents || []).filter((agent) => (agent.alerts || []).length);
+  const showSnoozed = state.showSnoozedAlerts;
+  let active = 0;
+  let snoozed = 0;
+  clear(list);
+  for (const agent of agents) {
+    for (const alert of agent.alerts || []) {
+      if (alertIsActive(alert)) active += 1;
+      if (alert.snoozed) {
+        snoozed += 1;
+        if (!showSnoozed) continue;
+      }
+      list.append(alertRow(agent, alert, true));
+    }
+  }
   sectionEl.hidden = agents.length === 0;
-  const active = agents.reduce(
-    (total, agent) => total + (agent.alerts || []).filter((alert) => alertIsActive(alert)).length,
-    0,
-  );
   setText(
     "alert-center-count",
     agents.length ? `${active} active · ${agents.length} machine${agents.length === 1 ? "" : "s"}` : "",
   );
-  clear(list);
-  for (const agent of agents) {
-    for (const alert of agent.alerts || []) {
-      list.append(alertRow(agent, alert, true));
+  const snoozedWrap = $("alert-center-snoozed");
+  if (snoozedWrap) {
+    clear(snoozedWrap);
+    snoozedWrap.hidden = snoozed === 0;
+    if (snoozed > 0) {
+      snoozedWrap.append(
+        button(
+          showSnoozed
+            ? "Hide snoozed alerts"
+            : `Show ${snoozed} snoozed alert${snoozed === 1 ? "" : "s"}`,
+          "button-ghost button-small",
+          toggleSnoozedAlerts,
+        ),
+      );
     }
   }
 }
@@ -2491,12 +2509,28 @@ function renderOverview(body) {
     ),
   );
   if (alerts.length) {
+    const showSnoozed = state.showSnoozedAlerts;
+    const visibleAlerts = showSnoozed ? alerts : alerts.filter((alert) => !alert.snoozed);
     const activeAlerts = alerts.filter((alert) => alertIsActive(alert)).length;
+    const snoozedCount = alerts.length - visibleAlerts.length;
     body.append(
       section(
         "Attention",
         `${activeAlerts} active health alert${activeAlerts === 1 ? "" : "s"}`,
-        h("div", { class: "alert-stack" }, ...alerts.map((alert) => alertRow(agent, alert))),
+        h("div", { class: "alert-stack" }, ...visibleAlerts.map((alert) => alertRow(agent, alert))),
+        snoozedCount > 0
+          ? h(
+              "div",
+              { class: "alert-snoozed-toggle" },
+              button(
+                showSnoozed
+                  ? "Hide snoozed alerts"
+                  : `Show ${snoozedCount} snoozed alert${snoozedCount === 1 ? "" : "s"}`,
+                "button-ghost button-small",
+                toggleSnoozedAlerts,
+              ),
+            )
+          : null,
       ),
     );
   } else {
@@ -11822,6 +11856,39 @@ function wireEvents() {
 
   document.querySelectorAll("[data-close-reset-password]").forEach((el) => {
     el.addEventListener("click", () => $("reset-password-dialog").close());
+  });
+
+  $("snooze-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const target = state.snoozeTarget;
+    if (!target) return;
+    const days = Number(new FormData(event.currentTarget).get("days"));
+    setText("snooze-error", "");
+    if (!Number.isInteger(days) || days < 1 || days > 30) {
+      setText("snooze-error", "Snooze must be between 1 and 30 days.");
+      return;
+    }
+    try {
+      await api(
+        `/api/agents/${encodeURIComponent(target.agentId)}/alerts/${encodeURIComponent(target.alertKey)}/snooze`,
+        { method: "POST", body: { minutes: days * 1440 } },
+      );
+      $("snooze-dialog").close();
+      toast(`Alert snoozed for ${days} day${days === 1 ? "" : "s"}.`);
+      await loadDashboard(true);
+    } catch (error) {
+      setText("snooze-error", error.message);
+    }
+  });
+
+  document.querySelectorAll("[data-snooze-days]").forEach((el) => {
+    el.addEventListener("click", () => {
+      $("snooze-form").elements.days.value = el.getAttribute("data-snooze-days");
+    });
+  });
+
+  document.querySelectorAll("[data-close-snooze]").forEach((el) => {
+    el.addEventListener("click", () => $("snooze-dialog").close());
   });
 
   document.querySelectorAll("[data-close-sessions]").forEach((el) => {

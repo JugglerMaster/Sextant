@@ -373,10 +373,18 @@ def test_alert_ack_snooze_clear_and_rbac(app, client, admin):
     assert (
         client.post(
             f"/api/agents/{agent_id}/alerts/memory/snooze",
-            json={"minutes": 10081},
+            json={"minutes": 43201},
             headers=headers(admin),
         ).status_code
         == 422
+    )
+    assert (
+        client.post(
+            f"/api/agents/{agent_id}/alerts/memory/snooze",
+            json={"minutes": 43200},
+            headers=headers(admin),
+        ).status_code
+        == 200
     )
 
     assert (

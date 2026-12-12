@@ -84,6 +84,10 @@ def test_session_cookie_uid_must_match_session_row(app, client, admin):
     payload = decode_session(cookie, settings.secret_key)
     assert payload is not None
     payload["uid"] = admin["user"]["id"]
+    # Replace the login cookie instead of appending a second one under the same
+    # name: httpx would otherwise send both and the server would authenticate
+    # with the original viewer cookie (403) instead of rejecting the forgery.
+    client.cookies.jar.clear()
     client.cookies.set(settings.cookie_name, sign_session(payload, settings.secret_key))
 
     # The session row still belongs to the viewer, so the forged cookie is rejected.

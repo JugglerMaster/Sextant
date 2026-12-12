@@ -831,6 +831,7 @@ svg { display: block; }
 .alert-item.muted { border-color: var(--line); background: var(--muted-row-bg); color: var(--text-dim); }
 .alert-actions { display: flex; flex: none; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
 .alert-actions .button { min-height: 25px; padding: 4px 7px; font-size: 9.5px; }
+.alert-snoozed-toggle { margin-top: 8px; }
 
 .range-toggle { display: inline-flex; flex: none; border: 1px solid var(--line-strong); border-radius: 7px; overflow: hidden; }
 .range-option { padding: 5px 10px; border: 0; background: transparent; color: var(--text-dim); font-size: 10.5px; font-weight: 650; }
@@ -961,6 +962,7 @@ svg { display: block; }
 .dialog h2 { margin-bottom: 8px; }
 .dialog p:not(.eyebrow) { margin-bottom: 20px; color: var(--text-soft); font-size: 12.5px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.snooze-presets { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 14px; }
 
 /* Command palette */
 .command-palette {

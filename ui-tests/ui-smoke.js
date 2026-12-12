@@ -1909,12 +1909,28 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   if (!findButton(alertCenter, "Acknowledge")) throw new Error("alert acknowledge action missing");
   if (!findButton(alertCenter, "Snooze")) throw new Error("alert snooze action missing");
   if (!findButton(alertCenter, "Clear")) throw new Error("alert clear action missing");
-  const alertPrompt = window.prompt;
-  window.prompt = () => "60";
   findButton(alertCenter, "Snooze").dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
-  await sleep(40);
-  window.prompt = alertPrompt;
-  if (!window.document.getElementById("toast-region").textContent.includes("snoozed for 60 minutes")) {
+  await sleep(20);
+  const snoozeDialog = window.document.getElementById("snooze-dialog");
+  if (!snoozeDialog.open) throw new Error("snooze dialog did not open");
+  if (!snoozeDialog.textContent.includes("Disk C: is 85% full")) {
+    throw new Error("snooze dialog did not show the alert message");
+  }
+  snoozeDialog
+    .querySelector('[data-snooze-days="7"]')
+    .dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+  const snoozeForm = window.document.getElementById("snooze-form");
+  if (snoozeForm.elements.days.value !== "7") throw new Error("snooze preset did not fill the days input");
+  snoozeForm.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  await sleep(120);
+  if (snoozeDialog.open) throw new Error("snooze dialog did not close after submitting");
+  const snoozeRequest = window.__requests.find(
+    (request) => request.method === "POST" && request.path === "/api/agents/agt_demo/alerts/disk_root/snooze",
+  );
+  if (!snoozeRequest || snoozeRequest.body?.minutes !== 10080) {
+    throw new Error("snooze request did not send 7 days as 10080 minutes");
+  }
+  if (!window.document.getElementById("toast-region").textContent.includes("snoozed for 7 days")) {
     throw new Error("alert snooze action did not run");
   }
   findButton(alertCenter, "Acknowledge").dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
@@ -1947,6 +1963,33 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   }
   if (!findButton(recurredRow, "Acknowledge")) {
     throw new Error("recurring alert should be active again");
+  }
+  const snoozedAlert = { ...agent.alerts[0], snoozed: true, snoozed_until: "2026-12-01T00:00:00Z" };
+  liveSource.emit("dashboard", { ...dashboardBody, agents: [{ ...agent, alerts: [snoozedAlert] }] });
+  await sleep(30);
+  if (alertCenter.querySelector('[data-alert-key="disk_root"]')) {
+    throw new Error("snoozed alert should be hidden from the alert center by default");
+  }
+  const snoozedWrap = window.document.getElementById("alert-center-snoozed");
+  if (snoozedWrap.hidden) throw new Error("snoozed alerts toggle should be visible");
+  if (!findButton(snoozedWrap, "Show 1 snoozed alert")) {
+    throw new Error("snoozed alerts show toggle missing");
+  }
+  findButton(snoozedWrap, "Show 1 snoozed alert").dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+  await sleep(30);
+  const shownSnoozedRow = alertCenter.querySelector('[data-alert-key="disk_root"]');
+  if (!shownSnoozedRow) throw new Error("snoozed alert did not reappear after showing snoozed");
+  if (!shownSnoozedRow.textContent.includes("Snoozed until")) {
+    throw new Error("shown snoozed alert should record when the snooze ends");
+  }
+  if (!findButton(shownSnoozedRow, "Clear")) {
+    throw new Error("shown snoozed alert should remain clearable");
+  }
+  findButton(window.document.getElementById("alert-center-snoozed"), "Hide snoozed alerts")
+    .dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+  await sleep(30);
+  if (alertCenter.querySelector('[data-alert-key="disk_root"]')) {
+    throw new Error("snoozed alert should hide again after hiding snoozed");
   }
   liveSource.emit("dashboard", dashboardBody);
   await sleep(30);

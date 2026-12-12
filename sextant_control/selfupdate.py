@@ -267,6 +267,7 @@ def stage_venv(
     for module, requirement in (
         ("ldap3", "ldap3>=2.9,<3"),
         ("winrm", "pywinrm>=0.5,<1"),
+        ("mcp", "mcp>=2.3.0,<3"),
     ):
         if importlib.util.find_spec(module) is not None:
             extras.append(requirement)

@@ -209,6 +209,7 @@
         <section class="panel" id="alert-center" hidden>
           <div class="panel-head"><div><p class="eyebrow">Attention</p><h2>Alert center</h2></div><span class="form-hint" id="alert-center-count" aria-live="polite"></span></div>
           <div id="alert-center-list" class="list-stack"></div>
+          <div id="alert-center-snoozed" class="alert-snoozed-toggle" hidden></div>
         </section>
 
         <div class="section-toolbar bulk-actions" id="bulk-actions" hidden aria-label="Bulk actions">
@@ -1290,6 +1291,27 @@
       <div class="dialog-actions">
         <button class="button button-ghost" value="cancel" type="submit">Cancel</button>
         <button class="button button-danger" id="confirm-accept" value="confirm" type="submit">Confirm</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="snooze-dialog" class="dialog" aria-labelledby="snooze-title">
+    <form id="snooze-form">
+      <p class="eyebrow">Alert</p>
+      <h2 id="snooze-title">Snooze alert</h2>
+      <p id="snooze-message" class="form-hint"></p>
+      <div class="snooze-presets" role="group" aria-label="Snooze length presets">
+        <button class="button button-ghost button-small" type="button" data-snooze-days="1">1 day</button>
+        <button class="button button-ghost button-small" type="button" data-snooze-days="3">3 days</button>
+        <button class="button button-ghost button-small" type="button" data-snooze-days="7">7 days</button>
+        <button class="button button-ghost button-small" type="button" data-snooze-days="14">14 days</button>
+        <button class="button button-ghost button-small" type="button" data-snooze-days="30">30 days</button>
+      </div>
+      <label class="field"><span>Days to snooze (1–30)</span><input name="days" type="number" min="1" max="30" step="1" value="7" required></label>
+      <p class="form-error" id="snooze-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button class="button button-ghost" type="button" data-close-snooze>Cancel</button>
+        <button class="button button-primary" type="submit">Snooze</button>
       </div>
     </form>
   </dialog>
