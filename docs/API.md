@@ -1132,12 +1132,12 @@ Rules are `{manager, package, desired_state, version_spec}` where `desired_state
 | GET | `/api/store/packages/{slug}` | any | Package metadata and releases |
 | POST | `/api/store/packages` | admin | Create package metadata |
 | PUT | `/api/store/packages/{slug}/releases/{version}` | admin | Upload an artifact (raw body) |
-| POST | `/api/store/releases/{id}/yank` | admin | Stop offering a release |
+| DELETE | `/api/store/releases/{id}` | admin | Delete a release (row and blob) |
 | GET | `/api/agent/{agent_id}/store/releases/{id}/download` | agent bearer | Download an artifact |
-| GET | `/api/store/events` | admin | Publish/download/yank events |
+| GET | `/api/store/events` | admin | Publish/download/delete events |
 | GET | `/api/store/stats` | admin | Package/release counts and blob usage |
 
-Upload headers: `X-Artifact-Type` (`agent-wheel`, `deb`, `rpm`, `msi`, `msix`, `zip`, `exe`), `X-Filename`, optional `X-Sha256`, `X-Channel`, `X-Min-Version`, `X-Notes-Url`, `X-Mandatory`. The server computes SHA-256 and size from the body; a supplied hash must match. CLI equivalents: `sextant store-publish`, `store-list`, `store-yank`.
+Upload headers: `X-Artifact-Type` (`agent-wheel`, `deb`, `rpm`, `msi`, `msix`, `zip`, `exe`), `X-Filename`, optional `X-Sha256`, `X-Channel`, `X-Min-Version`, `X-Notes-Url`, `X-Mandatory`. The server computes SHA-256 and size from the body; a supplied hash must match. CLI equivalents: `sextant store-publish`, `store-list`, `store-delete`.
 
 ## Agent profiles
 

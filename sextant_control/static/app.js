@@ -1098,7 +1098,7 @@ async function loadAgentUpdates(silent = false) {
   try {
     const store = await api("/api/store/packages/sextant-agent");
     releases = (store.releases || []).filter(
-      (r) => r.artifact_type === "agent-wheel" && !r.yanked_at,
+      (r) => r.artifact_type === "agent-wheel",
     );
   } catch (error) {
     const message = String(error.message || "");
@@ -1191,9 +1191,7 @@ function renderAgentUpdatesRollouts() {
       html += ` <button class='button button-ghost button-small' data-agent-update-pause='${rollout.id}' data-agent-update-resume='${rollout.id}'>Pause</button>`;
       html += ` <button class='button button-ghost button-small' data-agent-update-retry='${rollout.id}'>Retry failed</button>`;
     }
-    if (rollout.status !== "active") {
-      html += ` <button class='button button-danger button-small' data-agent-update-delete='${rollout.id}'>Delete</button>`;
-    }
+    html += ` <button class='button button-danger button-small' data-agent-update-delete='${rollout.id}'>Delete</button>`;
     html += "</tr>";
   }
   html += "</tbody></table>";
@@ -1291,6 +1289,7 @@ function prepareAgentReleases() {
       const prepared = result.prepared || [];
       const skipped = result.skipped || [];
       const failed = result.failed || [];
+      const pruned = result.pruned || [];
       if (failed.length) {
         state.agentUpdatesError = failed
           .map((item) => `${item.version}: ${item.error}`)
@@ -1298,10 +1297,11 @@ function prepareAgentReleases() {
         if (error) error.textContent = state.agentUpdatesError;
         toast(`Prepared ${prepared.length}, failed ${failed.length}.`, "error");
       } else {
+        const parts = [];
+        if (prepared.length) parts.push(`prepared ${prepared.length} agent release(s)`);
+        if (pruned.length) parts.push(`pruned ${pruned.length} old release(s)`);
         toast(
-          prepared.length
-            ? `Prepared ${prepared.length} agent release(s).`
-            : "Agent store is already up to date.",
+          parts.length ? `Store sync: ${parts.join(", ")}.` : "Agent store is already up to date.",
           "ok",
         );
       }
@@ -3633,7 +3633,7 @@ function packageRuleForm(agent, rules, { editing = null, onSubmit } = {}) {
       for (const pkg of packages) {
         const detail = await api(`/api/store/packages/${pkg.slug}`);
         for (const release of detail.releases || []) {
-          if (release.artifact_type === want && !release.yanked_at) {
+          if (release.artifact_type === want) {
             found.push({ release, package: pkg.name });
           }
         }
@@ -7690,54 +7690,66 @@ function renderStoreReleases() {
   const container = $("store-releases");
   if (!container) return;
   clear(container);
-  const packages = state.storePackages;
+  const packages = [...state.storePackages].sort((a, b) => a.name.localeCompare(b.name));
   if (!packages.length) {
     container.append(h("div", { class: "empty-inline" }, "No packages yet — publish an artifact below."));
     return;
   }
-  for (const pkg of packages) {
-    const releases = storeReleasesFor(pkg.slug);
-    const block = h(
-      "div",
-      { class: "store-release-group" },
-      h("div", { class: "section-toolbar" },
-        h("p", {}, h("strong", {}, pkg.name), " · ", h("span", { class: "form-hint mono" }, pkg.slug)),
-        state.permissions.admin ? null : h("span", { class: "form-hint" }, "Read-only"),
-      ),
-      releases.length
-        ? h("div", { class: "table-wrap" },
-            h("table", { class: "data-table" },
-              h("thead", {}, h("tr", {}, h("th", {}, "Version"), h("th", {}, "Type"), h("th", {}, "Size"), h("th", {}, "Channel"), h("th", {}, "Status"), h("th", {}, ""))),
-              h("tbody", {}, ...releases.map((release) =>
-                h("tr", {},
-                  h("td", {}, release.version),
-                  h("td", {}, release.artifact_type),
-                  h("td", {}, formatBytes(release.size || 0)),
-                  h("td", {}, release.channel || "stable"),
-                  h("td", {}, release.yanked_at
-                    ? h("span", { class: "status-pill warning" }, "yanked")
-                    : h("span", { class: "status-pill neutral" }, "published")),
-                  h("td", {}, state.permissions.admin && !release.yanked_at
-                    ? button("Yank", "button-ghost button-small", async () => {
-                        const reason = window.prompt("Reason for yanking this release?") || "";
-                        if (!reason) return;
-                        try {
-                          await api(`/api/store/releases/${release.id}/yank?reason=${encodeURIComponent(reason)}`, { method: "POST" });
-                          toast("Release yanked.");
-                          await loadStorePage();
-                        } catch (error) {
-                          toast(error.message, "error");
-                        }
-                      })
-                    : h("span", { class: "form-hint" }, release.yanked_at ? "yanked" : "")),
-                ),
-              )),
-            ),
-          )
-        : h("div", { class: "empty-inline" }, "No releases published yet."),
+  const deletePackage = async (pkg, releases) => {
+    const versions = releases.map((r) => r.version).join(", ");
+    const confirmed = await confirmAction(
+      "Delete store releases",
+      `Delete ${pkg.name} ${versions} from the store? The files are removed permanently.`,
+      "Delete",
     );
-    container.append(block);
-  }
+    if (!confirmed) return;
+    try {
+      for (const release of releases) {
+        await api(`/api/store/releases/${release.id}`, { method: "DELETE" });
+      }
+      toast(`Deleted ${releases.length} release(s) of ${pkg.name}.`);
+      await loadStorePage();
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  };
+  container.append(
+    h("table", { class: "data-table" },
+      h("thead", {}, h("tr", {},
+        h("th", {}, "Package"),
+        h("th", {}, "Version"),
+        h("th", {}, "Type"),
+        h("th", {}, "Size"),
+        h("th", {}, "Channel"),
+        h("th", {}, ""),
+      )),
+      h("tbody", {}, ...packages.map((pkg) => {
+        const releases = storeReleasesFor(pkg.slug);
+        if (!releases.length) {
+          return h("tr", {},
+            h("td", {}, h("strong", {}, pkg.name), h("div", { class: "form-hint mono" }, pkg.slug)),
+            h("td", { colspan: 5 }, h("span", { class: "form-hint" }, "No releases published yet.")),
+          );
+        }
+        const latest = releases[0];
+        const older = releases.slice(1);
+        const totalSize = releases.reduce((sum, r) => sum + (r.size || 0), 0);
+        return h("tr", {},
+          h("td", {}, h("strong", {}, pkg.name), h("div", { class: "form-hint mono" }, pkg.slug)),
+          h("td", {},
+            h("span", {}, latest.version),
+            older.length ? h("div", { class: "form-hint" }, `also ${older.map((r) => r.version).join(", ")}`) : null,
+          ),
+          h("td", {}, latest.artifact_type),
+          h("td", {}, formatBytes(totalSize)),
+          h("td", {}, latest.channel || "stable"),
+          h("td", {}, state.permissions.admin
+            ? button("Delete", "button-danger button-small", () => deletePackage(pkg, releases))
+            : h("span", { class: "form-hint" }, "Read-only")),
+        );
+      })),
+    ),
+  );
 }
 
 function notifyStatusTiles(status) {

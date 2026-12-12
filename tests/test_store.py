@@ -51,7 +51,6 @@ def test_store_publish_list_and_download(client, admin):
     release = published.json()
     assert release["sha256"] == digest
     assert release["size"] == len(artifact)
-    assert release["yanked_at"] is None
 
     listing = client.get("/api/store/packages", headers=headers(admin))
     assert listing.status_code == 200
@@ -81,22 +80,29 @@ def test_store_rejects_bad_hash_and_duplicate_version(client, admin):
     assert duplicate.status_code == 409
 
 
-def test_store_yank_blocks_download(client, admin):
+def test_store_delete_removes_release_and_blocks_download(client, admin):
     _create_package(client, admin)
     release = _upload(client, admin, "sextant-agent", "0.3.0", b"data").json()
-    yank = client.post(
-        f"/api/store/releases/{release['id']}/yank?reason=bad",
-        headers=headers(admin),
-    )
-    assert yank.status_code == 200
-    assert yank.json()["yanked_at"]
-
     agent = enroll_agent(admin, token=issue_token(admin))
+
+    deleted = client.delete(f"/api/store/releases/{release['id']}", headers=headers(admin))
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["deleted"] is True
+
+    # The release row is gone: the store listing no longer offers it and the
+    # agent download endpoint returns 404.
+    detail = client.get("/api/store/packages/sextant-agent", headers=headers(admin))
+    assert detail.status_code == 200
+    assert detail.json()["releases"] == []
     download = client.get(
         f"/api/agent/{agent['agent_id']}/store/releases/{release['id']}/download",
         headers={"Authorization": f"Bearer {agent['agent_token']}"},
     )
     assert download.status_code == 404
+
+    # Deleting again is a clean 404, not a crash.
+    again = client.delete(f"/api/store/releases/{release['id']}", headers=headers(admin))
+    assert again.status_code == 404
 
 
 def test_store_rbac_and_stats(client, admin):

@@ -6,7 +6,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
@@ -230,15 +229,6 @@ def _update_windows_task_action(install_dir: Path) -> tuple[bool, str]:
     return True, "Scheduled task action updated."
 
 
-def _restart_windows_task() -> tuple[bool, str]:
-    _run(["schtasks.exe", "/End", "/TN", WINDOWS_TASK_NAME], timeout=30)
-    time.sleep(1)
-    result = _run(["schtasks.exe", "/Run", "/TN", WINDOWS_TASK_NAME], timeout=30)
-    if result.returncode != 0:
-        return False, (result.stderr or result.stdout or "schtasks /Run failed")[-500:]
-    return True, ""
-
-
 def _switch_current(install_dir: Path, version: str) -> None:
     if _is_windows():
         _switch_windows_current(install_dir, version)
@@ -290,15 +280,33 @@ def rollback_update(
         "restart_required": True,
     }
     if restart:
-        if _is_windows():
-            restarted, restart_error = _restart_windows_task()
-            result["restart_required"] = not restarted
-            if not restarted:
-                result["restart_error"] = restart_error
-        else:
-            _schedule_agent_restart()
-            result["restart_required"] = False
+        # Schedule the restart in a detached process (powershell on Windows,
+        # systemd-run on Linux) so the agent can report the result before the
+        # task/service manager kills it. A synchronous schtasks /End here would
+        # terminate the agent process itself before it ever ran /Run.
+        _schedule_agent_restart()
+        result["restart_required"] = False
     return result
+
+
+def _running_release_version(install_dir: Path) -> str:
+    """Return the release version this process is executing from, if any.
+
+    The interpreter lives at ``<install_dir>/releases/<version>/venv/...``;
+    pruning that release would delete files the running process still holds
+    open (on Windows the deletion fails and leaves a broken release behind,
+    on Linux it unlinks files the process keeps using).
+    """
+    releases_root = install_dir / "releases"
+    try:
+        exe = Path(sys.executable).resolve()
+        relative = exe.relative_to(releases_root.resolve())
+    except (OSError, ValueError):
+        return ""
+    parts = relative.parts
+    if len(parts) < 3 or parts[1] != "venv":
+        return ""
+    return parts[0]
 
 
 def _prune_releases(install_dir: Path, keep: int = 3) -> None:
@@ -306,12 +314,15 @@ def _prune_releases(install_dir: Path, keep: int = 3) -> None:
     if not releases.exists():
         return
     current_target = _link_target(install_dir / "current")
+    running_version = _running_release_version(install_dir)
     items = sorted(
         [path for path in releases.iterdir() if path.is_dir()],
         key=lambda path: path.stat().st_mtime,
         reverse=True,
     )
     for stale in items[keep:]:
+        if running_version and stale.name == running_version:
+            continue
         if current_target is not None:
             try:
                 if (stale / "venv").resolve() == current_target:
@@ -382,10 +393,11 @@ def apply_update(
             "task": task_message,
         }
         if restart:
-            restarted, restart_error = _restart_windows_task()
-            result["restart_required"] = not restarted
-            if not restarted:
-                result["restart_error"] = restart_error
+            # Schedule the restart in a detached process so the agent can report
+            # the result before the task manager kills it. A synchronous schtasks
+            # /End here would terminate the agent process itself before /Run.
+            _schedule_agent_restart()
+            result["restart_required"] = False
         else:
             result["instructions"] = "Restart the SextantAgent scheduled task to start the new version."
         return result

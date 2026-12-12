@@ -97,18 +97,15 @@ def test_custom_rule_roundtrip_and_drift(client, admin):
     assert action["release_size"] == release["size"]
 
 
-def test_custom_rule_rejects_yanked_release(client, admin):
+def test_custom_rule_rejects_deleted_release(client, admin):
     agent = enroll_agent(admin, token=issue_token(admin))
     release = _create_package_release(client, admin, "acme-tool", "1.0.0", artifact_type="deb")
-    yank = client.post(
-        f"/api/store/releases/{release['id']}/yank?reason=bad",
-        headers=headers(admin),
-    )
-    assert yank.status_code == 200
+    deleted = client.delete(f"/api/store/releases/{release['id']}", headers=headers(admin))
+    assert deleted.status_code == 200, deleted.text
 
     put = _put_custom_rule(client, agent["agent_id"], admin, release["id"])
     assert put.status_code == 400
-    assert "yanked" in put.text
+    assert "Unknown" in put.text
 
 
 def test_custom_rule_rejects_kind_mismatch(client, admin):

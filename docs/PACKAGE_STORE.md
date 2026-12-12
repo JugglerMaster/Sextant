@@ -110,11 +110,10 @@ It does **not** store secrets (agent tokens, private keys), user data, or OS ima
 | `min_os`, `arch` | compatibility filters |
 | `install_profile` | native installer type + silent flags, or recipe reference |
 | `changelog`, `published_at`, `published_by` | audit |
-| `yanked_at`, `yanked_reason` | stop offering |
 
 ### `store_events`
 
-`at`, `package_id`, `release_id`, `agent_id`, `action` (`published`, `yanked`, `downloaded`, `verified`, `installed`, `upgraded`, `removed`, `failed`), `detail`, `actor`.
+`at`, `package_id`, `release_id`, `agent_id`, `action` (`published`, `deleted`, `downloaded`, `verified`, `installed`, `upgraded`, `removed`, `failed`), `detail`, `actor`.
 
 Package assignment and installed-state tables are shared with the package-management plan (`package_rules`, `package_inventory`, `package_jobs`).
 
@@ -136,7 +135,7 @@ $SEXTANT_DATA_DIR/store/
 - **No user-controlled paths:** the filename is metadata; the blob path comes only from the hash.
 - **Permissions:** `0700` directory, `0600` files, owned by the service user.
 - **Quotas:** `SEXTANT_STORE_MAX_BLOB_MB` (default 512), `SEXTANT_STORE_MAX_TOTAL_GB` (default 20), per-package release count.
-- **GC:** unreferenced blobs older than `SEXTANT_STORE_GC_DAYS` (default 30) are deleted; assigned/in-use releases are never removed. A release must be yanked and unreferenced before its blob is collected.
+- **GC:** unreferenced blobs older than `SEXTANT_STORE_GC_DAYS` (default 30) are deleted; assigned/in-use releases are never removed. Deleting a release removes its row and blob immediately.
 - **Backup:** SQLite + `store/blobs/` must be backed up together; blobs are immutable so `rsync --ignore-existing` works after the DB snapshot.
 
 Later option: an S3-compatible backend for larger installations. Keep the local filesystem for v1.
@@ -285,13 +284,13 @@ Prefer `apt-get install ./file.deb` / `dnf install ./file.rpm` over raw `dpkg -i
 
 Raw API upload uses `PUT /api/store/packages/{slug}/releases/{version}` with headers `X-Artifact-Type`, `X-Filename`, optional `X-Sha256`, `X-Channel`, `X-Min-Version`, `X-Notes-Url`, `X-Mandatory`.
 
-Yank:
+Delete:
 
 ```bash
-sextant store yank --slug acme-vpn --version 4.2.1 --reason "CVE-2026-…"
+sextant store-delete rel_...
 ```
 
-Yanked releases are not offered or downloadable for new installs; already-installed copies are reported and can be replaced by an assigned newer/pinned release.
+Deleted releases are removed entirely (row and blob) and are no longer offered or downloadable. Already-installed copies are reported and can be replaced by an assigned newer/pinned release.
 
 ---
 
@@ -319,7 +318,7 @@ Store installs use the same `package_jobs`/`package_rules` machinery as apt/wing
 | POST | `/api/store/packages` | admin | create package metadata |
 | PUT | `/api/store/packages/{slug}/releases/{version}` | admin | upload artifact (raw body) with `X-Artifact-Type`/`X-Filename` headers |
 | PATCH | `/api/store/packages/{slug}` | admin | edit metadata/archive |
-| POST | `/api/store/releases/{id}/yank` | admin | stop offering |
+| DELETE | `/api/store/releases/{id}` | admin | delete release (row and blob) |
 | GET | `/api/store/releases/{id}/download` | agent bearer | authorized artifact download |
 | GET | `/api/store/events` | viewer+ | publish/download/install history |
 | GET | `/api/store/stats` | admin | quota, blob count, unreferenced bytes |
@@ -329,7 +328,7 @@ Assignments use the package-management endpoints (`/api/agents/{id}/packages`, l
 Download authorization checks:
 
 - agent token valid;
-- release not yanked;
+- release exists;
 - release platform/arch/Python matches the agent (for `agent-wheel`);
 - an enabled rule/assignment targets this agent or one of its groups;
 - path is derived from the stored hash, never from user input.
@@ -340,9 +339,9 @@ Download authorization checks:
 
 **Store page** (admin-only, separate nav entry — not a tab inside the Packages tab)
 
-- Catalog with name, vendor, artifact type, channel, version, status (`published`/`yanked`).
+- Catalog with name, vendor, artifact type, channel, version; releases of the same package roll up into one row.
 - **Publish** form: create a package (name/vendor/kind/channel) or upload a release (release version + artifact file); the server re-computes SHA-256 and size and shows the verification result.
-- Per-package release inventory with size/hash and a yank / archive action.
+- Per-package release inventory with size/hash and a delete action.
 - Download counts and assignments remain on the Packages tab (rules pinned per device).
 
 **Device drawer → Packages tab**
@@ -363,11 +362,11 @@ Later: group assignments, approval queue, rollout/rollback.
 - **No path traversal.** Filenames are display metadata; blob paths come from hashes.
 - **Upload limits.** Size cap, total quota, streaming with a byte counter, MIME/extension checks, archive inspection (zip/tar bomb limits), optional ClamAV scan.
 - **No arbitrary URLs.** Agents download from the server’s release endpoint only; external storage, if added, is configured by an admin and still verified by hash.
-- **Assignment-scoped downloads (planned for S2).** The S1 implementation allows any authenticated agent to download any non-yanked release; per-agent assignment checks ship with the store install flow.
+- **Assignment-scoped downloads (planned for S2).** The S1 implementation allows any authenticated agent to download any existing release; per-agent assignment checks ship with the store install flow.
 - **Recipes are high trust.** Off by default (`allow_recipes=false`), admin-approved, argv-only. Prefer native installers; do not accept recipes from untrusted uploads.
 - **Typosquatting/confusion.** Slugs are unique and admin-created; show vendor and hash; no anonymous publish.
-- **Audit.** Publish, yank, download, install, upgrade, remove, failure, quota changes.
-- **Yank/rollback.** Yank stops new installs; rollback is an explicit assignment of an older pinned release (hash still required).
+- **Audit.** Publish, delete, download, install, upgrade, remove, failure, quota changes.
+- **Delete/rollback.** Deleting a release removes it from the catalog; rollback is an explicit assignment of an older pinned release (hash still required).
 - **Supply chain.** Build in CI from a tagged commit; consider reproducible builds and SBOM generation. Tier 1 signing/offline keys are future work.
 - **Disk exhaustion.** Quota enforcement and GC; refuse uploads when the quota is reached.
 
@@ -409,7 +408,7 @@ The server-side orchestration — check for a server release, let an admin appro
 - **Disk sizing:** total quota + headroom for uploads/tmp; monitor `store/blobs` and SQLite.
 - **Backup:** snapshot the database, then `rsync` blobs (immutable); verify a sample hash after restore.
 - **nginx:** raise `client_max_body_size` for the upload endpoint (or upload through the loopback API), set generous timeouts for large artifacts, and keep the store endpoints behind the same auth/TLS.
-- **Retention:** keep the last N releases per package (default 5) plus any release referenced by an assigned policy; yank before deletion.
+- **Retention:** agent-wheel releases are pruned to the latest feed release, versions currently deployed on the fleet, and active/paused rollout targets; other releases can be deleted manually.
 - **GC:** run at startup/probabilistically, never delete referenced blobs; log reclaimed bytes.
 - **Monitoring:** quota usage, failed uploads, download errors, install failures, hash/size mismatches.
 - **Air-gapped:** copy the blob directory and DB (or export/import a bundle) to the offline server.
@@ -446,7 +445,7 @@ Still open:
 2. Maximum artifact size and total quota on the server’s disk?
 3. Are recipes acceptable at all, or should the store support only native installers?
 4. Should unassigned agents be able to download anything (for bootstrap), or only assigned/self-update artifacts?
-5. Retention: how many versions per package, and how long to keep yanked releases?
+5. Retention: how many versions per package, and how long to keep superseded releases?
 6. External/S3 backend now or later? (Local disk is simpler for a single node.)
 7. Which Windows package types must ship first: `msi`, `msix`, or both?
 

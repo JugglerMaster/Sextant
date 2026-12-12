@@ -913,20 +913,61 @@ def _windows_disks(raw: Iterable[Any]) -> list[dict[str, Any]]:
     return disks
 
 
+def _overlay_backing_devices(options: str) -> set[int]:
+    """Return the st_dev values of the directories backing an overlay mount.
+
+    The ``upperdir``/``lowerdir``/``workdir`` options of an overlay mount point
+    at real directories on the host; the device they live on is the filesystem
+    the overlay actually mirrors.
+    """
+    values: dict[str, str] = {}
+    for option in options.split(","):
+        key, sep, value = option.partition("=")
+        if sep:
+            values[key] = value.replace("\\040", " ")
+    devices: set[int] = set()
+    for key in ("upperdir", "lowerdir", "workdir"):
+        raw = values.get(key)
+        if not raw:
+            continue
+        # lowerdir is a colon-separated list; every entry counts.
+        for part in raw.split(":"):
+            if not part:
+                continue
+            try:
+                devices.add(os.stat(part).st_dev)
+            except OSError:
+                continue
+    return devices
+
+
 def _linux_disks() -> list[dict[str, Any]]:
     disks: list[dict[str, Any]] = []
-    seen: set[str] = set()
     try:
         lines = Path("/proc/mounts").read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return disks
+    entries: list[tuple[str, str, str]] = []
+    seen: set[str] = set()
     for line in lines:
         parts = line.split()
         if len(parts) < 3:
             continue
         mount = parts[1].replace("\\040", " ").replace("\\011", "\t")
-        fstype = parts[2]
-        if fstype in PSEUDO_FS or mount in seen:
+        if mount in seen:
+            continue
+        seen.add(mount)
+        entries.append((mount, parts[2], parts[3] if len(parts) > 3 else ""))
+
+    # First pass: real mounts. Their devices are recorded so overlay mounts
+    # mirroring the same underlying filesystem can be recognised and skipped.
+    real_devices: set[int] = set()
+    overlays: list[tuple[str, str]] = []
+    for mount, fstype, options in entries:
+        if fstype == "overlay":
+            overlays.append((mount, options))
+            continue
+        if fstype in PSEUDO_FS:
             continue
         try:
             stats = os.statvfs(mount)
@@ -936,8 +977,11 @@ def _linux_disks() -> list[dict[str, Any]]:
         free = stats.f_bavail * stats.f_frsize
         if total <= 0:
             continue
+        try:
+            real_devices.add(os.stat(mount).st_dev)
+        except OSError:
+            pass
         used = max(0, total - free)
-        seen.add(mount)
         disks.append(
             {
                 "mount": mount[:255],
@@ -949,7 +993,44 @@ def _linux_disks() -> list[dict[str, Any]]:
             }
         )
         if len(disks) >= 64:
+            return disks
+
+    # Second pass: overlay mounts. Skip any whose upper/lower/work directories
+    # live on a filesystem we already report — that is the same underlying
+    # disk, and alerting on it would duplicate the real mount's alert. Overlays
+    # sharing the same backing devices are deduped among themselves.
+    overlay_device_sets: set[frozenset[int]] = set()
+    for mount, options in overlays:
+        if len(disks) >= 64:
             break
+        devices = _overlay_backing_devices(options)
+        if not devices:
+            continue
+        if devices & real_devices:
+            continue
+        key = frozenset(devices)
+        if key in overlay_device_sets:
+            continue
+        try:
+            stats = os.statvfs(mount)
+        except OSError:
+            continue
+        total = stats.f_blocks * stats.f_frsize
+        free = stats.f_bavail * stats.f_frsize
+        if total <= 0:
+            continue
+        overlay_device_sets.add(key)
+        used = max(0, total - free)
+        disks.append(
+            {
+                "mount": mount[:255],
+                "total": total,
+                "used": used,
+                "free": free,
+                "percent": round(used / total * 100.0, 1),
+                "fs": "overlay",
+            }
+        )
     return disks
 
 

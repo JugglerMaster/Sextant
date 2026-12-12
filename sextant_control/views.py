@@ -829,8 +829,6 @@ def store_release_to_dict(row: sqlite3.Row) -> dict[str, Any]:
         "notes_url": row["notes_url"],
         "published_at": row["published_at"],
         "published_by": row["published_by"],
-        "yanked_at": row["yanked_at"],
-        "yanked_reason": row["yanked_reason"],
     }
 
 

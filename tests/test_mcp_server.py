@@ -30,7 +30,7 @@ def _craft_token(secret_key, sub, exp):
     return f"{_b64encode(body)}.{_b64encode(signature)}"
 
 
-from tests.helpers import headers
+from tests.helpers import headers, enroll_agent
 
 SECRET = b"test-secret-key-that-is-long-enough"
 
@@ -242,6 +242,44 @@ def test_mcp_agent_inspect_missing_agent_is_graceful(client, admin, db):
     )
     assert "Agent not found" in response.text
     assert '"isError":true' in response.text
+
+
+def test_mcp_inspect_agent_events_returns_event_log(client, admin, db, app):
+    db.set_system_settings({"mcp": {"enabled": True}}, "system")
+    response = client.post(
+        "/mcp/auth",
+        headers={"x-csrf-token": admin["csrf"]},
+        json={"csrf": admin["csrf"]},
+    )
+    token = response.text.split('<span class="token">')[1].split("</span>")[0].strip()
+
+    agent = enroll_agent(admin)
+    agent_id = agent["agent_id"]
+    db.record_agent_event(agent_id, "service", "info", "Service started", {"service": "sshd"})
+    db.record_agent_event(agent_id, "update", "info", "Self update applied", {"status": "success"})
+
+    r = _mcp_post(
+        client,
+        "tools/call",
+        {"name": "inspect_agent_events", "arguments": {"agent_id": agent_id}},
+        token,
+    )
+    assert r.status_code == 200, r.text
+    payload = json.loads(r.text.split("data: ", 1)[1])["result"]
+    events = payload["content"][0].get("text") and json.loads(payload["content"][0]["text"])
+    titles = [event["title"] for event in (events or {}).get("events", [])]
+    assert "Service started" in titles
+    assert "Self update applied" in titles
+
+    # Missing agent is a clean tool error, not a crash.
+    r = _mcp_post(
+        client,
+        "tools/call",
+        {"name": "inspect_agent_events", "arguments": {"agent_id": "does-not-exist"}},
+        token,
+    )
+    assert "Agent not found" in r.text
+    assert '"isError":true' in r.text
 
 
 def test_mcp_dispatch_forbidden_for_viewer(client, admin, db):

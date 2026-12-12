@@ -971,8 +971,8 @@ const responses = {
     body: {
       package: { slug: "sextant-agent", name: "Sextant agent" },
       releases: [
-        { version: "0.8.12", artifact_type: "agent-wheel", channel: "stable", yanked_at: null },
-        { version: "0.8.13", artifact_type: "agent-wheel", channel: "stable", yanked_at: null },
+        { version: "0.8.12", artifact_type: "agent-wheel", channel: "stable" },
+        { version: "0.8.13", artifact_type: "agent-wheel", channel: "stable" },
       ],
     },
   },

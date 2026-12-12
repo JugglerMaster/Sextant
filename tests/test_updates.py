@@ -127,17 +127,46 @@ def test_prepare_agent_releases_endpoint(settings, monkeypatch):
     app = create_app(replace(settings, update_feed="github:owner/repo"))
     with TestClient(app) as client:
         admin = login(client)
+        # Only the newest feed release is staged; older feed versions are left
+        # alone unless the fleet or an active rollout needs them.
         first = client.post("/api/agent-updates/prepare", headers=headers(admin))
         assert first.status_code == 200, first.text
         body = first.json()
-        assert [item["version"] for item in body["prepared"]] == ["0.9.1", "0.9.0"]
-        assert body["versions"] == ["0.9.1", "0.9.0"]
+        assert [item["version"] for item in body["prepared"]] == ["0.9.1"]
+        assert body["versions"] == ["0.9.1"]
 
+        # A stale release in the store gets pruned when nothing needs it.
+        old = client.put(
+            "/api/store/packages/sextant-agent/releases/0.8.20",
+            content=b"old-wheel",
+            headers={
+                **headers(admin),
+                "X-Artifact-Type": "agent-wheel",
+                "X-Filename": "sextant-0.8.20-py3-none-any.whl",
+            },
+        )
+        assert old.status_code == 200, old.text
         second = client.post("/api/agent-updates/prepare", headers=headers(admin))
         assert second.status_code == 200, second.text
         assert second.json()["prepared"] == []
-        assert set(second.json()["skipped"]) == {"0.9.1", "0.9.0"}
+        assert second.json()["skipped"] == ["0.9.1"]
+        assert [item["version"] for item in second.json()["pruned"]] == ["0.8.20"]
+        detail = client.get("/api/store/packages/sextant-agent", headers=headers(admin))
+        assert detail.status_code == 200
+        versions = [release["version"] for release in detail.json()["releases"]]
+        assert versions == ["0.9.1"]
 
+        # A version deployed on the fleet stays available (and is re-staged if
+        # the store lost it) so rollbacks keep working.
+        now = utcnow_iso()
+        with client.app.state.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO agents (id, name, hostname, machine_id, os, token_hash, agent_version, profile_id, enrolled_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                ("agent-deployed", "deployed agent", "deployed.example", "machine-x", "linux", "hash", "0.9.0", "prof_workstation", now),
+            )
+        third = client.post("/api/agent-updates/prepare", headers=headers(admin))
+        assert third.status_code == 200, third.text
+        assert [item["version"] for item in third.json()["prepared"]] == ["0.9.0"]
         detail = client.get("/api/store/packages/sextant-agent", headers=headers(admin))
         assert detail.status_code == 200
         versions = [release["version"] for release in detail.json()["releases"]]
@@ -209,7 +238,7 @@ def test_delete_rollout(settings, monkeypatch):
         assert missing.status_code == 404
 
 
-def test_delete_active_rollout_rejected(settings, monkeypatch, db):
+def test_delete_active_rollout_allowed(settings, monkeypatch, db):
     feed = [_feed_release("0.9.1")]
     monkeypatch.setattr(updates, "list_releases", lambda feed_url, limit=30: feed)
 
@@ -240,24 +269,18 @@ def test_delete_active_rollout_rejected(settings, monkeypatch, db):
         assert rollout.status_code == 200, rollout.text
         rollout_id = rollout.json()["id"]
 
-        # Active rollout cannot be deleted
-        denied = client.delete(
-            f"/api/agent-updates/rollouts/{rollout_id}",
-            headers=headers(admin),
-        )
-        assert denied.status_code == 409
-
-        # Pause it, then delete
-        client.post(
-            f"/api/agent-updates/rollouts/{rollout_id}/status",
-            json={"status": "paused"},
-            headers=headers(admin),
-        )
+        # Active rollouts can be deleted directly; the tracking rows cascade.
         deleted = client.delete(
             f"/api/agent-updates/rollouts/{rollout_id}",
             headers=headers(admin),
         )
         assert deleted.status_code == 200, deleted.text
+
+        missing = client.get(
+            f"/api/agent-updates/rollouts/{rollout_id}",
+            headers=headers(admin),
+        )
+        assert missing.status_code == 404
 
 
 def test_update_status_requires_admin_and_feed(client, admin):

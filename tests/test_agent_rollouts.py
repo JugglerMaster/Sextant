@@ -31,7 +31,7 @@ def _feed_release(version: str) -> dict:
     }
 
 
-def _feed_app(settings, monkeypatch, versions=("0.9.1",)):
+def _feed_app(settings, monkeypatch, versions=("0.9.1",), prepare=True):
     feed = [_feed_release(v) for v in versions]
     monkeypatch.setattr(updates, "list_releases", lambda feed_url, limit=30: feed)
 
@@ -44,7 +44,8 @@ def _feed_app(settings, monkeypatch, versions=("0.9.1",)):
     app = create_app(replace(settings, update_feed="github:owner/repo"))
     with TestClient(app) as client:
         admin = login(client)
-        client.post("/api/agent-updates/prepare", headers=headers(admin))
+        if prepare:
+            client.post("/api/agent-updates/prepare", headers=headers(admin))
         return client, admin
 
 
@@ -198,6 +199,16 @@ def test_report_failure_marks_agent_failed(settings, monkeypatch):
     assert agent_row["status"] == "failed"
     assert agent_row["last_error"] == "download failed"
 
+    # A warning notification is queued so the failure reaches the operators.
+    with client.app.state.db.connection() as conn:
+        note = conn.execute(
+            "SELECT severity, body FROM notification_log WHERE event_key = ?",
+            (f"agent_update.failed:{rollout_id}:{agent['agent_id']}",),
+        ).fetchone()
+    assert note is not None
+    assert note["severity"] == "warning"
+    assert "download failed" in note["body"]
+
 
 def test_retry_failed_agents_resets_to_pending(settings, monkeypatch):
     client, admin = _feed_app(settings, monkeypatch)
@@ -308,6 +319,61 @@ def test_create_rollout_requires_available_version(settings, monkeypatch):
         json={"profile_id": "prof_workstation", "target_version": "9.9.9"},
         headers=headers(admin),
     )
+    assert missing.status_code == 404
+
+
+def test_create_rollout_rejects_duplicate_active(settings, monkeypatch):
+    client, admin = _feed_app(settings, monkeypatch)
+    _enroll(client, admin, count=1)
+    first = client.post(
+        "/api/agent-updates/rollout",
+        json={"profile_id": "prof_workstation", "target_version": "0.9.1"},
+        headers=headers(admin),
+    )
+    assert first.status_code == 200, first.text
+
+    second = client.post(
+        "/api/agent-updates/rollout",
+        json={"profile_id": "prof_workstation", "target_version": "0.9.1"},
+        headers=headers(admin),
+    )
+    assert second.status_code == 409, second.text
+    assert "rollout" in second.text.lower()
+
+
+def test_create_rollout_stages_missing_target_from_feed(settings, monkeypatch):
+    # Feed lists 0.9.2 newest-first; nothing is prepared up front, so the
+    # target wheel must be staged automatically at rollout creation.
+    client, admin = _feed_app(settings, monkeypatch, versions=("0.9.2", "0.9.1"), prepare=False)
+    _enroll(client, admin, count=1)
+
+    rollout = client.post(
+        "/api/agent-updates/rollout",
+        json={"profile_id": "prof_workstation", "target_version": "0.9.2"},
+        headers=headers(admin),
+    )
+    assert rollout.status_code == 200, rollout.text
+
+    detail = client.get(f"/api/agent-updates/rollouts/{rollout.json()['id']}", headers=headers(admin))
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["target_version"] == "0.9.2"
+
+
+def test_delete_active_rollout_allowed(settings, monkeypatch):
+    client, admin = _feed_app(settings, monkeypatch)
+    _enroll(client, admin, count=1)
+    rollout = client.post(
+        "/api/agent-updates/rollout",
+        json={"profile_id": "prof_workstation", "target_version": "0.9.1"},
+        headers=headers(admin),
+    )
+    assert rollout.status_code == 200, rollout.text
+    rollout_id = rollout.json()["id"]
+
+    deleted = client.delete(f"/api/agent-updates/rollouts/{rollout_id}", headers=headers(admin))
+    assert deleted.status_code == 200, deleted.text
+
+    missing = client.get(f"/api/agent-updates/rollouts/{rollout_id}", headers=headers(admin))
     assert missing.status_code == 404
 
 
@@ -444,6 +510,16 @@ def test_rollout_sweep_marks_stale_directed_failed(settings, db):
     agent = db.get_rollout_agent_state("rollout-h", "agent-h")
     assert agent["status"] == "failed"
     assert "timeout" in agent["last_error"].lower()
+
+    # The stale failure also queues a warning notification.
+    with db.connection() as conn:
+        note = conn.execute(
+            "SELECT severity, body FROM notification_log WHERE event_key = ?",
+            ("agent_update.failed:rollout-h:agent-h",),
+        ).fetchone()
+    assert note is not None
+    assert note["severity"] == "warning"
+    assert "timeout" in note["body"].lower()
 
 
 def test_rollout_sweep_advances_active_rollouts(settings, db):

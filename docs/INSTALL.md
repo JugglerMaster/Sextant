@@ -491,13 +491,13 @@ sudo -u sextant \
   --kind agent
 ```
 
-List or yank releases:
+List or delete releases:
 
 ```bash
 sudo -u sextant SEXTANT_DATA_DIR=/var/lib/sextant \
   /opt/sextant/.venv/bin/sextant store-list
 sudo -u sextant SEXTANT_DATA_DIR=/var/lib/sextant \
-  /opt/sextant/.venv/bin/sextant store-yank rel_... --reason "bad build"
+  /opt/sextant/.venv/bin/sextant store-delete rel_...
 ```
 
 Package management is opt-in. The device **Packages** tab shows inventory, managers, drift, and a **Sync now** action; editing desired-state rules is API-only until the rule editor ships:

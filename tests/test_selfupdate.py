@@ -246,7 +246,7 @@ def test_selfupdate_apply_windows_switches_and_restarts(monkeypatch, tmp_path):
     monkeypatch.setattr("sextant_agent.selfupdate._update_windows_task_action", lambda install_dir: (True, "task ok"))
     monkeypatch.setattr("sextant_agent.selfupdate._switch_current", lambda install_dir, version: switched.append(version))
     monkeypatch.setattr("sextant_agent.selfupdate._prune_releases", lambda install_dir: None)
-    monkeypatch.setattr("sextant_agent.selfupdate._restart_windows_task", lambda: restarted.append(True) or (True, ""))
+    monkeypatch.setattr("sextant_agent.selfupdate._schedule_agent_restart", lambda: restarted.append(True))
 
     result = selfupdate.apply_update(
         _agent_config(),
@@ -401,3 +401,41 @@ def test_rollback_update_schedules_restart(monkeypatch, tmp_path):
     assert result2["status"] == "switched"
     assert result2["restart_required"] is True
     assert scheduled == [True]
+
+
+def test_running_release_version_detects_active_release(tmp_path, monkeypatch):
+    install_dir = tmp_path
+    staged = install_dir / "releases" / "0.8.22" / "venv" / "Scripts"
+    staged.mkdir(parents=True)
+    exe = staged / "python.exe"
+    exe.write_bytes(b"")
+    monkeypatch.setattr("sys.executable", str(exe))
+    assert selfupdate._running_release_version(install_dir) == "0.8.22"
+
+    # An interpreter outside the releases tree is not a staged release.
+    other = tmp_path / "elsewhere" / "python.exe"
+    other.parent.mkdir(parents=True)
+    other.write_bytes(b"")
+    monkeypatch.setattr("sys.executable", str(other))
+    assert selfupdate._running_release_version(install_dir) == ""
+
+
+def test_prune_releases_keeps_running_release(tmp_path, monkeypatch):
+    releases = tmp_path / "releases"
+    for index, version in enumerate(["0.0.1", "0.0.2", "0.0.3", "0.0.4", "0.0.5"]):
+        venv = releases / version / "venv"
+        venv.mkdir(parents=True)
+        (venv / "marker").write_text(version, encoding="utf-8")
+        os.utime(releases / version, times=(1000 + index, 1000 + index))
+    os.symlink(releases / "0.0.5" / "venv", tmp_path / "current")
+    running = releases / "0.0.2" / "venv" / "bin" / "python"
+    running.parent.mkdir(parents=True)
+    running.write_bytes(b"")
+    monkeypatch.setattr("sys.executable", str(running))
+
+    selfupdate._prune_releases(tmp_path, keep=3)
+
+    # 0.0.1 is pruned; 0.0.2 survives because the live process runs from it;
+    # 0.0.3-0.0.5 are the three newest releases.
+    remaining = sorted(path.name for path in releases.iterdir())
+    assert remaining == ["0.0.2", "0.0.3", "0.0.4", "0.0.5"]

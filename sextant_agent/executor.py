@@ -39,11 +39,23 @@ def _schedule_agent_restart() -> None:
     On Windows, spawns a detached process that waits then restarts the task.
     """
     if os.name == "nt":
+        # The initial delay gives the agent time to report the update result.
+        # After /End, keep retrying /Run until the agent process is actually
+        # back: a one-shot /Run that transiently fails would otherwise leave
+        # the machine permanently offline with the junction already switched.
         script = (
-            "Start-Sleep -Seconds 3; "
-            "schtasks /End /TN SextantAgent 2>$null; "
-            "Start-Sleep -Seconds 1; "
-            "schtasks /Run /TN SextantAgent 2>$null"
+            "Start-Sleep -Seconds 5\n"
+            "schtasks /End /TN SextantAgent 2>$null\n"
+            "Start-Sleep -Seconds 3\n"
+            "$started = $false\n"
+            "for ($i = 0; $i -lt 6; $i++) {\n"
+            "  if (-not (Get-Process -Name sextant-agent -ErrorAction SilentlyContinue)) {\n"
+            "    schtasks /Run /TN SextantAgent 2>$null\n"
+            "    $started = $true\n"
+            "  }\n"
+            "  Start-Sleep -Seconds 5\n"
+            "  if ($started -and (Get-Process -Name sextant-agent -ErrorAction SilentlyContinue)) { break }\n"
+            "}\n"
         )
         try:
             subprocess.Popen(

@@ -40,6 +40,7 @@ from . import __version__ as _PACKAGE_VERSION
 from .config import Settings
 from .db import Database
 from .views import (
+    agent_event_to_dict,
     agent_to_dict,
     command_to_dict,
     docker_host_to_dict,
@@ -710,6 +711,38 @@ def build_mcp_server(runtime: McpRuntime) -> tuple[Any, Any]:
             return _inspect_agent(agent_id)
 
         return _tool_body(body, "inspect_agent")()
+
+    @mcp_server.tool(
+        name="inspect_agent_events",
+        title="Inspect agent events",
+        description=(
+            "Return the recent state-change event log for one agent: alerts raised/cleared, "
+            "service changes, version changes, and update results. Any authenticated user."
+        ),
+        annotations={
+            "readOnlyHint": True,
+            "idempotentHint": True,
+            "destructiveHint": False,
+        },
+    )
+    def inspect_agent_events(agent_id: str, hours: int = 24, limit: int = 50) -> dict[str, Any]:
+        def body():
+            token = _access_token_from_context()
+            _require_user(runtime.database(), token)
+            with runtime.database().connection() as conn:
+                row = conn.execute("SELECT id FROM agents WHERE id = ?", (agent_id,)).fetchone()
+            if row is None:
+                raise ToolError("Agent not found.")
+            window = max(1, min(720, int(hours)))
+            cap = max(1, min(200, int(limit)))
+            rows = runtime.database().list_agent_events(agent_id, window, cap)
+            return {
+                "agent_id": agent_id,
+                "hours": window,
+                "events": [agent_event_to_dict(item) for item in rows],
+            }
+
+        return _tool_body(body, "inspect_agent_events")()
 
     @mcp_server.tool(
         name="inspect_notifications",

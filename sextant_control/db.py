@@ -222,8 +222,6 @@ CREATE TABLE IF NOT EXISTS store_releases (
     notes_url TEXT NOT NULL DEFAULT '',
     published_at TEXT NOT NULL,
     published_by TEXT NOT NULL,
-    yanked_at TEXT,
-    yanked_reason TEXT NOT NULL DEFAULT '',
     UNIQUE(package_id, version)
 );
 
@@ -925,6 +923,13 @@ class Database:
             conn.execute("ALTER TABLE agents ADD COLUMN heartbeat_seconds INTEGER NOT NULL DEFAULT 30")
         if "service_inventory_at" not in agent_columns:
             conn.execute("ALTER TABLE agents ADD COLUMN service_inventory_at TEXT")
+
+        # Yank was replaced by full deletion (row + blob); drop the leftovers.
+        store_release_columns = columns("store_releases")
+        if store_release_columns and "yanked_at" in store_release_columns:
+            conn.execute("ALTER TABLE store_releases DROP COLUMN yanked_at")
+        if store_release_columns and "yanked_reason" in store_release_columns:
+            conn.execute("ALTER TABLE store_releases DROP COLUMN yanked_reason")
 
         deployment_columns = columns("docker_deployments")
         if deployment_columns and "compose_config_hash" not in deployment_columns:
@@ -2363,7 +2368,7 @@ class Database:
         with self.connection() as conn:
             query = """SELECT r.* FROM store_releases r
                        JOIN store_packages p ON p.id = r.package_id
-                       WHERE p.slug = ? COLLATE NOCASE AND r.yanked_at IS NULL"""
+                       WHERE p.slug = ? COLLATE NOCASE"""
             params: list[Any] = [slug]
             if artifact_type:
                 query += " AND r.artifact_type = ?"
@@ -2371,13 +2376,15 @@ class Database:
             query += " ORDER BY r.published_at DESC LIMIT 1"
             return conn.execute(query, params).fetchone()
 
-    def yank_store_release(self, release_id: str, reason: str = "") -> bool:
+    def delete_store_release(self, release_id: str) -> sqlite3.Row | None:
+        """Hard-delete a store release row. Returns the row so the caller can
+        remove the matching blob, or None when the release did not exist."""
         with self.transaction() as conn:
-            cur = conn.execute(
-                "UPDATE store_releases SET yanked_at = ?, yanked_reason = ? WHERE id = ? AND yanked_at IS NULL",
-                (utcnow_iso(), reason[:500], release_id),
-            )
-            return cur.rowcount == 1
+            row = conn.execute("SELECT * FROM store_releases WHERE id = ?", (release_id,)).fetchone()
+            if row is None:
+                return None
+            conn.execute("DELETE FROM store_releases WHERE id = ?", (release_id,))
+            return row
 
     def store_event(
         self,
@@ -2400,8 +2407,7 @@ class Database:
         with self.connection() as conn:
             packages = conn.execute("SELECT COUNT(*) AS n FROM store_packages").fetchone()["n"]
             releases = conn.execute("SELECT COUNT(*) AS n FROM store_releases").fetchone()["n"]
-            yanked = conn.execute("SELECT COUNT(*) AS n FROM store_releases WHERE yanked_at IS NOT NULL").fetchone()["n"]
-        return {"packages": packages, "releases": releases, "yanked": yanked}
+        return {"packages": packages, "releases": releases}
 
     # ---- Package inventory and desired state ---------------------------
 

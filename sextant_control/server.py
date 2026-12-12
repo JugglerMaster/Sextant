@@ -830,7 +830,7 @@ def _rollout_release(database: Database, version: str) -> sqlite3.Row | None:
     if package is None:
         return None
     for row in database.list_store_releases(package["id"]):
-        if row["artifact_type"] == "agent-wheel" and not row["yanked_at"] and str(row["version"]).strip().lstrip("vV") == version.strip().lstrip("vV"):
+        if row["artifact_type"] == "agent-wheel" and str(row["version"]).strip().lstrip("vV") == version.strip().lstrip("vV"):
             return row
     return None
 
@@ -908,6 +908,33 @@ def advance_rollout(rollout_id: str, database: Database, config: Settings) -> No
             else:
                 database.update_agent_rollout_status(rollout_id, "completed", utcnow_iso())
 
+def _notify_rollout_failure(
+    database: Database,
+    config: Settings,
+    rollout: dict[str, Any],
+    agent_id: str,
+    error: str,
+) -> None:
+    """Queue a notification when an agent fails to upgrade via a rollout."""
+    with database.connection() as conn:
+        row = conn.execute("SELECT name FROM agents WHERE id = ?", (agent_id,)).fetchone()
+    name = str(row["name"]) if row is not None else agent_id
+    target = str(rollout.get("target_version") or "")
+    detail = str(error or "").strip() or "no error reported"
+    url = ""
+    if config.public_url:
+        url = f"{config.public_url.rstrip('/')}/#agent/{agent_id}"
+    database.enqueue_notification(
+        f"agent_update.failed:{rollout['id']}:{agent_id}",
+        "update",
+        "warning",
+        agent_id,
+        f"🟠 {name}: rollout update to {target} failed",
+        f"{name} failed to upgrade to {target} in rollout {rollout['id']}.\nError: {detail}",
+        url,
+    )
+
+
 def _rollout_sweep(database: Database, config: Settings) -> None:
     """Mark stale directed agents as failed and advance active rollouts."""
     rollouts = database.list_agent_rollouts()
@@ -921,13 +948,15 @@ def _rollout_sweep(database: Database, config: Settings) -> None:
                 continue
             directed_at = parse_iso(state.get("directed_at") or "")
             if directed_at and (utcnow() - directed_at).total_seconds() > config.agent_update_stale_seconds:
+                error = "directed agent did not report within timeout"
                 database.set_rollout_agent_status(
                     rollout["id"],
                     agent_id,
                     "failed",
                     completed_at=utcnow_iso(),
-                    last_error="directed agent did not report within timeout",
+                    last_error=error,
                 )
+                _notify_rollout_failure(database, config, rollout, agent_id, error)
         advance_rollout(rollout["id"], database, config)
 
 def _rollout_sweep_loop(database: Database, config: Settings) -> None:
@@ -8060,29 +8089,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         return store_release_to_dict(row)
 
-    @app.post("/api/store/releases/{release_id}/yank")
-    def yank_store_release(
+    @app.delete("/api/store/releases/{release_id}")
+    def delete_store_release(
         release_id: str,
         request: Request,
-        reason: str = Query(default="", max_length=500),
         user: dict[str, Any] = Depends(require_admin),
         database: Database = Depends(get_db),
         config: Settings = Depends(get_settings),
+        store: ArtifactStore = Depends(get_store),
     ) -> dict[str, Any]:
         release = database.get_store_release(release_id)
         if release is None:
             raise HTTPException(status_code=404, detail="Release not found.")
-        database.yank_store_release(release_id, reason)
-        database.store_event("yanked", package_id=release["package_id"], release_id=release_id, detail={"reason": reason}, actor=user["username"])
+        version = release["version"]
+        sha256 = release["sha256"]
+        package_id = release["package_id"]
+        deleted = database.delete_store_release(release_id)
+        if deleted is None:
+            raise HTTPException(status_code=404, detail="Release not found.")
+        try:
+            store.delete_blob(sha256)
+        except OSError:
+            logger.debug("store blob already missing for %s", sha256[:12])
+        database.store_event("deleted", package_id=package_id, release_id=release_id, detail={"version": version, "sha256": sha256}, actor=user["username"])
         database.audit(
             actor=user["username"],
-            action="store.release_yanked",
+            action="store.release_deleted",
             target=release_id,
-            detail={"reason": reason},
+            detail={"version": version, "sha256": sha256},
             ip=client_ip(request, config.trust_proxy),
         )
-        updated = database.get_store_release(release_id)
-        return store_release_to_dict(updated)
+        return {"deleted": True, "release_id": release_id, "version": version}
 
     @app.get("/api/agent/{agent_id}/store/releases/{release_id}/download")
     def download_store_release(
@@ -8093,7 +8130,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         store: ArtifactStore = Depends(get_store),
     ) -> FileResponse:
         release = database.get_store_release(release_id)
-        if release is None or release["yanked_at"]:
+        if release is None:
             raise HTTPException(status_code=404, detail="Release not found.")
         path = store.blob_path(release["sha256"])
         if not path.exists():
@@ -8429,6 +8466,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 store,
                 config,
                 actor=user["username"],
+                prune=True,
             )
         except selfupdate.UpdateError as exc:
             database.audit(
@@ -8447,6 +8485,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "prepared": [item["version"] for item in result["prepared"]],
                 "skipped": result["skipped"],
                 "failed": result["failed"],
+                "pruned": [item["version"] for item in result.get("pruned", [])],
             },
             ip=client_ip(request, config.trust_proxy),
         )
@@ -8459,14 +8498,41 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user: dict[str, Any] = Depends(require_admin),
         database: Database = Depends(get_db),
         config: Settings = Depends(get_settings),
+        store: ArtifactStore = Depends(get_store),
     ) -> dict[str, Any]:
         profile = database.get_profile_by_id(payload.profile_id)
         if profile is None:
             raise HTTPException(status_code=404, detail="Profile not found.")
         if not payload.target_version:
             raise HTTPException(status_code=400, detail="Target version is required.")
+        with database.connection() as conn:
+            existing = conn.execute(
+                "SELECT id, status FROM agent_rollouts WHERE profile_id = ? AND status IN ('active', 'paused') ORDER BY created_at DESC LIMIT 1",
+                (payload.profile_id,),
+            ).fetchone()
+        if existing is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"A {existing['status']} rollout ({existing['id']}) already exists for "
+                    "this profile; complete or delete it first."
+                ),
+            )
         if _rollout_release(database, payload.target_version) is None:
-            raise HTTPException(status_code=404, detail="Target version is not available in the agent store.")
+            # The target wheel may not be in the store yet — stage it from the
+            # update feed before giving up.
+            try:
+                _prepare_agent_releases(
+                    database,
+                    store,
+                    config,
+                    actor=user["username"],
+                    versions={payload.target_version},
+                )
+            except selfupdate.UpdateError:
+                logger.debug("could not stage rollout target from feed", exc_info=True)
+            if _rollout_release(database, payload.target_version) is None:
+                raise HTTPException(status_code=404, detail="Target version is not available in the agent store.")
         rollout = database.create_agent_rollout(
             payload.profile_id,
             payload.target_version,
@@ -8591,8 +8657,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         rollout = database.get_agent_rollout(rollout_id)
         if rollout is None:
             raise HTTPException(status_code=404, detail="Rollout not found.")
-        if rollout["status"] == "active":
-            raise HTTPException(status_code=409, detail="Cancel the rollout before deleting it.")
         database.delete_agent_rollout(rollout_id)
         database.audit(
             user["username"],
@@ -8676,7 +8740,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if payload.status == "success":
                 database.set_rollout_agent_status(rollout["id"], agent_id, "succeeded", completed_at=utcnow_iso())
             else:
-                database.set_rollout_agent_status(rollout["id"], agent_id, "failed", completed_at=utcnow_iso(), last_error=payload.error)
+                error = str(payload.error or "").strip() or "agent reported a failed update"
+                database.set_rollout_agent_status(rollout["id"], agent_id, "failed", completed_at=utcnow_iso(), last_error=error)
+                _notify_rollout_failure(database, config, rollout, agent_id, error)
             advance_rollout(rollout["id"], database, config)
         return {"status": payload.status, "version": payload.version, "error": payload.error}
 
@@ -8735,8 +8801,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if item.desired_state == "latest" or item.version_spec.lower() == "latest":
                     raise HTTPException(status_code=400, detail="custom rules are pinned to an exact artifact release; latest is not supported.")
                 release = database.get_store_release(release_id)
-                if release is None or release["yanked_at"]:
-                    raise HTTPException(status_code=400, detail="Unknown or yanked artifact release.")
+                if release is None:
+                    raise HTTPException(status_code=400, detail="Unknown artifact release.")
                 if release["artifact_type"] != kind:
                     raise HTTPException(status_code=400, detail="artifact type does not match the declared kind.")
                 if kind != "exe" and item.install_arg:
@@ -9997,7 +10063,7 @@ def _latest_agent_release(database: Database) -> Any:
     releases = [
         row
         for row in database.list_store_releases(package["id"])
-        if row["artifact_type"] == "agent-wheel" and not row["yanked_at"]
+        if row["artifact_type"] == "agent-wheel"
     ]
     if not releases:
         return None
@@ -10092,6 +10158,60 @@ def _publish_agent_wheel(
     return row
 
 
+def _agent_store_keep_versions(database: Database) -> set[str]:
+    """Store releases the fleet may still need: versions currently deployed on
+    any agent (so rollbacks keep working) plus targets of active/paused
+    rollouts."""
+    keep: set[str] = set()
+    with database.connection() as conn:
+        for row in conn.execute("SELECT DISTINCT agent_version FROM agents"):
+            version = _normalize_release_version(row["agent_version"])
+            if version:
+                keep.add(version)
+        for row in conn.execute(
+            "SELECT target_version FROM agent_rollouts WHERE status IN ('active', 'paused')"
+        ):
+            version = _normalize_release_version(row["target_version"])
+            if version:
+                keep.add(version)
+    return keep
+
+
+def _prune_agent_store(
+    database: Database,
+    store: ArtifactStore,
+    keep: set[str],
+    *,
+    actor: str,
+) -> list[dict[str, str]]:
+    """Delete agent-wheel store releases outside ``keep`` (row and blob)."""
+    package = database.get_store_package("sextant-agent")
+    if package is None:
+        return []
+    deleted: list[dict[str, str]] = []
+    for row in database.list_store_releases(package["id"]):
+        if row["artifact_type"] != "agent-wheel":
+            continue
+        version = _normalize_release_version(row["version"])
+        if version in keep:
+            continue
+        if database.delete_store_release(row["id"]) is None:
+            continue
+        try:
+            store.delete_blob(row["sha256"])
+        except OSError:
+            pass  # Blob already gone.
+        database.store_event(
+            "deleted",
+            package_id=package["id"],
+            release_id=row["id"],
+            detail={"version": version, "sha256": row["sha256"]},
+            actor=actor,
+        )
+        deleted.append({"version": version, "sha256": row["sha256"]})
+    return deleted
+
+
 def _prepare_agent_releases(
     database: Database,
     store: ArtifactStore,
@@ -10100,8 +10220,15 @@ def _prepare_agent_releases(
     actor: str,
     versions: set[str] | None = None,
     limit: int = 100,
+    prune: bool = False,
 ) -> dict[str, Any]:
-    """Download published agent wheels from the update feed into the local store."""
+    """Download published agent wheels from the update feed into the local store.
+
+    When ``versions`` is given only those releases are staged. When ``prune``
+    is true the store is afterwards trimmed to the keep set: the staged
+    versions, versions deployed on the fleet, active/paused rollout targets,
+    and the newest feed release.
+    """
     if not config.update_feed:
         raise selfupdate.UpdateError("No update feed is configured.", 409)
     try:
@@ -10122,8 +10249,16 @@ def _prepare_agent_releases(
     available = {
         _normalize_release_version(row["version"])
         for row in rows
-        if row["artifact_type"] == "agent-wheel" and not row["yanked_at"]
+        if row["artifact_type"] == "agent-wheel"
     }
+    keep: set[str] = set()
+    if prune:
+        keep = _agent_store_keep_versions(database)
+        keep.update(versions or set())
+        if feed_releases:
+            latest = _normalize_release_version(feed_releases[0].get("version"))
+            if latest:
+                keep.add(latest)
     max_bytes = min(
         config.update_download_max_mb * 1024 * 1024,
         store.max_blob_bytes,
@@ -10135,6 +10270,8 @@ def _prepare_agent_releases(
     for release in feed_releases:
         version = _normalize_release_version(release.get("version"))
         if not version:
+            continue
+        if prune and version not in keep:
             continue
         if versions is not None and version not in versions:
             continue
@@ -10199,10 +10336,21 @@ def _prepare_agent_releases(
         finally:
             temp_path.unlink(missing_ok=True)
 
+    pruned: list[dict[str, str]] = []
+    if prune and feed_releases:
+        pruned = _prune_agent_store(database, store, keep, actor=actor)
+        rows = database.list_store_releases(package["id"])
+        available = {
+            _normalize_release_version(row["version"])
+            for row in rows
+            if row["artifact_type"] == "agent-wheel"
+        }
+
     return {
         "prepared": prepared,
         "skipped": skipped,
         "failed": failed,
+        "pruned": pruned,
         "versions": sorted(available, key=updates.parse_version, reverse=True),
     }
 
@@ -10669,7 +10817,7 @@ def _package_actions(
             # supported because the artifact is pinned to that release.
             release_id = str(rule["artifact_release_id"] or "")
             release = database.get_store_release(release_id) if release_id else None
-            if release is None or release["yanked_at"]:
+            if release is None:
                 continue
             release_version = str(release["version"])
             if state == "absent":

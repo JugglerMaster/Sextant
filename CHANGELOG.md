@@ -4,6 +4,57 @@ All notable changes to Sextant are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 semantic versioning.
 
+## [0.8.29] - 2026-12-12
+
+### Fixed
+
+- **Disk alerts no longer duplicate for Docker overlay mounts.** The Linux
+  disk collector now skips overlay mounts whose upper/lower/work directories
+  live on a filesystem it already reports (the same underlying disk), and
+  dedupes overlays sharing the same backing devices among themselves.
+- **Windows agent self-update no longer kills itself before reporting.** The
+  synchronous `schtasks /End` + `/Run` restart terminated the agent process
+  mid-update, leaving rollouts without a result; the restart is now scheduled
+  in a detached process, matching the Linux behavior.
+- **The Windows agent restart is verified and retried.** The detached restart
+  now keeps re-running `schtasks /Run` until the agent process is actually
+  back, so a transient restart failure can no longer leave the machine
+  permanently offline with the version junction already switched.
+- **Release pruning never touches the running release.** The agent no longer
+  prunes the release directory its own process executes from — on Windows the
+  locked files would fail to delete, leaving a half-destroyed release behind.
+- **Rollout target wheels are staged automatically.** Creating a rollout for
+  a version that is not in the agent store yet stages the wheel from the
+  update feed first instead of failing with a 404.
+- **Rollout failures notify the operator.** An agent that reports a failed
+  update — or a directed agent that times out during the sweep — queues a
+  warning notification through the existing pipeline, deduplicated per
+  rollout and agent.
+- **Rollouts can be deleted at any time.** The guard requiring an active
+  rollout to be cancelled before deletion is gone.
+
+### Changed
+
+- **Duplicate rollouts are rejected.** Creating a second active or paused
+  rollout for the same profile returns 409, so two rollouts can no longer
+  fight over the same agents.
+- **Store pruning.** Preparing agent updates now trims the agent-wheel store
+  to the newest feed release, versions currently deployed on any agent (so
+  rollbacks keep working), and active/paused rollout targets; everything
+  else is deleted (row and blob).
+- **Yank removed in favor of full deletion.** Store releases are hard-deleted
+  — database row and content-addressed blob — via
+  `DELETE /api/store/releases/{id}`, the store UI, or `sextant store-delete`.
+  The `yanked_at`/`yanked_reason` columns are dropped from the schema.
+- **Store UI rolls up per package.** The store page shows one row per package
+  (package name first) with the latest version plus the older ones listed
+  alongside, replacing the per-package group blocks.
+
+### Added
+
+- The embedded MCP server exposes `inspect_agent_events`, letting MCP clients
+  read an agent's event log (up to 720 hours, 200 events).
+
 ## [0.8.28] - 2026-12-12
 
 ### Fixed

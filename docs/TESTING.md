@@ -34,10 +34,11 @@ Run the whole suite:
 | `tests/test_api.py` | Public routes, login/logout, CSRF, enrollment, heartbeat, command dispatch/results, WoL, audit, user administration, agent rotation/deletion |
 | `tests/test_contracts.py` | API contract edge cases: RBAC matrix, unauthenticated 401s, CSRF, body limits, agent bearer auth, session revocation/disable, expired enrollment, command argument validation, unknown agent/command handling |
 | `tests/test_remediation.py` | Regression coverage for the code-review fixes: Host-header/CSRF, trusted hosts, chunked bodies, session/UID binding, weak secrets and bootstrap passwords, service-name option injection, enrollment TTL, one-command dispatch, late results, bounded agent output, redirect refusal |
-| `tests/test_store.py` | Tier 0 package store: publish/upload SHA-256, duplicate/bad-hash rejection, yank, agent download, RBAC, per-file quota |
+| `tests/test_store.py` | Tier 0 package store: publish/upload SHA-256, duplicate/bad-hash rejection, deletion, agent download, RBAC, per-file quota |
 | `tests/test_updates.py` | Version comparison, GitHub/static update check, endpoint cache/force, admin-only access |
 | `tests/test_server_update.py` | Daily check cache/force, asset SHA-256/architecture selection, bounded download and redirect rejection, SHA/size verification, version/target validation, staging/health-check mocks, atomic `current` switch, rollback, restart trigger, audit/redaction, RBAC/CSRF, and no-apply-without-hash |
 | `tests/test_selfupdate.py` | Agent update endpoint/heartbeat directive, check/apply flow, hash mismatch, local disable, Linux switch, Windows task-action migration, Windows switch/restart flow, and a Windows-only junction integration test |
+| `tests/test_agent_rollouts.py` | Directed agent rollouts: profile targeting, batch assignment/advance, validation windows, success/failure reporting with warning notifications, stale-agent sweep, duplicate active rollout rejection, auto-staging of missing rollout targets from the feed, and deletion (including active rollouts) |
 | `tests/test_packages.py` | Package command builders, inventory parsers, policy intersection, executor routing, inventory API, desired-state sync |
 | `tests/test_inventory.py` | Revisioned package inventory (full/delta, hash, stale-base fallback), agent payload cache, profile cadence application |
 | `tests/test_profiles.py` | Built-in/custom profiles, RBAC, create/update/reset/delete, enrollment profile selection, admin reassignment, tag assignment, heartbeat sync |

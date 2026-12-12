@@ -25,7 +25,7 @@ Related plans: [Discovery](DISCOVERY.md) (D1–D6 implemented; live vendor conne
 - [x] Bounded telemetry history (`telemetry_samples`) with retention and a downsampled history API.
 - [x] Tiered agent collection: fast metrics every heartbeat, slow inventory on `inventory_interval`.
 - [x] Security hardening: bounded login limiter, stricter session/password validation, validated proxy IPs, explicit LDAPS certificate validation.
-- [x] Tier 0 package store: content-addressed blobs, SHA-256 integrity, admin upload/download/yank, CLI.
+- [x] Tier 0 package store: content-addressed blobs, SHA-256 integrity, admin upload/download/delete, CLI.
 - [x] Read-only server update check with admin login banner.
 - [x] Agent self-update (Linux and Windows switch/restart; Windows uses a stable `current` junction) from the store.
 - [x] Read-only package inventory and per-device apt/dnf/winget/choco desired-state sync (API + device Packages tab; rule editor pending).

@@ -269,24 +269,33 @@ def cmd_store_publish(args: argparse.Namespace, settings: Settings) -> int:
 
 
 def cmd_store_list(args: argparse.Namespace, settings: Settings) -> int:
+    del args
     db = _db(settings)
     for package in db.list_store_packages():
         print(f"{package['slug']:<32} {package['name']:<32} kind={package['kind']}")
         for release in db.list_store_releases(package["id"]):
-            yanked = " yanked" if release["yanked_at"] else ""
-            print(f"  {release['version']:<16} {release['artifact_type']:<12} {release['size']:>12} bytes {release['sha256'][:12]}{yanked}")
+            print(f"  {release['version']:<16} {release['artifact_type']:<12} {release['size']:>12} bytes {release['sha256'][:12]}")
     return 0
 
 
-def cmd_store_yank(args: argparse.Namespace, settings: Settings) -> int:
+def cmd_store_delete(args: argparse.Namespace, settings: Settings) -> int:
     db = _db(settings)
     release = db.get_store_release(args.release_id)
     if release is None:
         print("Release not found.", file=sys.stderr)
         return 1
-    db.yank_store_release(args.release_id, args.reason)
-    db.store_event("yanked", package_id=release["package_id"], release_id=args.release_id, detail={"reason": args.reason}, actor="cli")
-    print(f"Yanked {args.release_id}.")
+    db.delete_store_release(args.release_id)
+    store = ArtifactStore(
+        settings.store_dir,
+        max_blob_bytes=settings.store_max_blob_mb * 1024 * 1024,
+        max_total_bytes=settings.store_max_total_gb * 1024**3,
+    )
+    try:
+        store.delete_blob(release["sha256"])
+    except OSError:
+        pass  # Blob already gone; the row deletion is what matters.
+    db.store_event("deleted", package_id=release["package_id"], release_id=args.release_id, detail={"version": release["version"]}, actor="cli")
+    print(f"Deleted {args.release_id} ({release['version']}).")
     return 0
 
 
@@ -457,10 +466,9 @@ def build_parser() -> argparse.ArgumentParser:
     store_list = sub.add_parser("store-list", help="List packages and releases in the local store")
     store_list.set_defaults(func=cmd_store_list)
 
-    yank = sub.add_parser("store-yank", help="Yank a store release")
-    yank.add_argument("release_id")
-    yank.add_argument("--reason", default="")
-    yank.set_defaults(func=cmd_store_yank)
+    store_delete = sub.add_parser("store-delete", help="Delete a store release (row and blob)")
+    store_delete.add_argument("release_id")
+    store_delete.set_defaults(func=cmd_store_delete)
 
     profile_list = sub.add_parser("profile-list", help="List agent behavior profiles")
     profile_list.set_defaults(func=cmd_profile_list)

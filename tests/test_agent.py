@@ -214,6 +214,33 @@ def test_run_shell_schedules_agent_restart(monkeypatch):
     assert scheduled == [True]  # no additional call
 
 
+def test_schedule_agent_restart_windows_verifies_task_returns(monkeypatch):
+    import types
+
+    import sextant_agent.executor as executor_module
+
+    captured: dict[str, object] = {}
+
+    class FakePopen:
+        def __init__(self, args, **kwargs):
+            captured["args"] = args
+
+    monkeypatch.setattr(executor_module, "os", types.SimpleNamespace(name="nt"))
+    monkeypatch.setattr(executor_module.subprocess, "Popen", FakePopen)
+    executor_module._schedule_agent_restart()
+
+    args = captured["args"]
+    assert args[0] == "powershell.exe"
+    script = str(args[-1])
+    assert "schtasks /End /TN SextantAgent" in script
+    # The restart retries /Run until the agent process is actually back, so a
+    # transient /Run failure cannot leave the machine permanently offline.
+    assert "schtasks /Run /TN SextantAgent" in script
+    assert "Get-Process -Name sextant-agent" in script
+    assert "for (" in script
+    assert "$started" in script
+
+
 def test_executor_chunk_callback_streams_stdout_and_stderr_before_completion():
     config = AgentConfig(server_url="https://x", agent_id="a", agent_token="b", allow_shell=True)
     chunks: list[tuple[str, str]] = []
