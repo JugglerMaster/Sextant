@@ -2,7 +2,7 @@
 
 This document tracks work beyond the initial build and the first hardening pass. It is intentionally separate from the implementation docs so future changes can be prioritized without rewriting the deployment/security guidance.
 
-Related plans: [Discovery](DISCOVERY.md) (D1–D6 implemented; live vendor connectors unverified, ESXi fixture-only), [Docker management](DOCKER_MANAGEMENT.md) (D1–D5 implemented, Linux-only), [Notifications](NOTIFICATIONS.md) (proposed, not implemented), [Package management](PACKAGE_MANAGEMENT.md), [Package store](PACKAGE_STORE.md), [Agent self-update](SELF_UPDATE.md), [Server update](SERVER_UPDATE.md), [Agent profiles](PROFILES.md), [Domain management](DOMAIN_MANAGEMENT.md) (proposed), [Samba AD setup](SAMBA_AD.md), [UI status](UI.md), and [Code review](CODE_REVIEW.md) (remediation status).
+Related plans: [Discovery](DISCOVERY.md) (D1–D6 implemented; live vendor connectors unverified, ESXi fixture-only), [Docker management](DOCKER_MANAGEMENT.md) (D1–D5 implemented, Linux-only), [Notifications](NOTIFICATIONS.md) (proposed, not implemented), [Package management](PACKAGE_MANAGEMENT.md), [Package store](PACKAGE_STORE.md), [Agent self-update](SELF_UPDATE.md), [Server update](SERVER_UPDATE.md), [Agent profiles](PROFILES.md), [Domain management](DOMAIN_MANAGEMENT.md) (proposed), [Windows Policies](WINDOWS_POLICIES.md) (proposed, D3 subset), [Samba AD setup](SAMBA_AD.md), [UI status](UI.md), and [Code review](CODE_REVIEW.md) (remediation status).
 
 ## Current state
 
@@ -314,6 +314,21 @@ alternative.
 Phased: D1 directory inventory and group targeting, D2 compliance reporting, D3
 Windows machine policy, D4 software delivery, D5 GPO read/report and optional
 authoring, D6 Windows Update reporting.
+
+### 19. Windows Policies v1 (proposed)
+
+See [Windows Policies](WINDOWS_POLICIES.md). The shippable subset of D3: a
+code-defined catalog (v1: `admin_shares` — `LocalAccountTokenFilterPolicy`,
+which unblocks remote admin of workgroup machines over local accounts),
+Managed-Configs-style scoping (`all`/`profile`/`devices` + `target`
+workgroup/domain-joined), an `allow_windows_policies` gate, and continuous
+reconcile with per-agent state. Domain-aware from day one: the agent reports
+domain membership so assignments can exclude or target joined hosts.
+
+Operational follow-up, in order: fully configure the domain (Samba AD DC per
+[SAMBA_AD.md](SAMBA_AD.md)), then join Windows clients via the existing
+[domain join](DOMAIN_JOIN.md) flow — after which domain accounts bypass UAC
+token filtering and this policy mainly serves workgroup/lab hosts.
 
 ## Suggested milestones
 

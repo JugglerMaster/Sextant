@@ -756,6 +756,12 @@ the report is bounded and contains no secrets.
 
 ### D3 — Machine policy
 
+A shippable v1 subset ships ahead of this phase: [Windows Policies](WINDOWS_POLICIES.md)
+— code-defined registry catalog (v1: `admin_shares`), Managed-Configs-style
+scoping and gating, domain-membership-aware targeting, and continuous
+reconcile. It uses the same registry primitive and safety rules as below,
+without precedence, approvals, or directory targeting.
+
 - Typed policy definitions, assignments, precedence, compiler, approval, apply,
   report, rollback.
 - Local allow flags; server/local intersection.
