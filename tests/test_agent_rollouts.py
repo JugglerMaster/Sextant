@@ -280,6 +280,49 @@ def test_pause_and_complete_rollout(settings, monkeypatch):
     assert denied.status_code == 409
 
 
+def test_resume_rollout_directs_next_batch_immediately(settings, monkeypatch):
+    client, admin = _feed_app(settings, monkeypatch)
+    _enroll(client, admin, count=2)
+    rollout = client.post(
+        "/api/agent-updates/rollout",
+        json={"profile_id": "prof_workstation", "target_version": "0.9.1", "batch_size": 1},
+        headers=headers(admin),
+    )
+    assert rollout.status_code == 200, rollout.text
+    rollout_id = rollout.json()["id"]
+
+    paused = client.post(
+        f"/api/agent-updates/rollouts/{rollout_id}/status",
+        json={"status": "paused"},
+        headers=headers(admin),
+    )
+    assert paused.status_code == 200, paused.text
+    assert paused.json()["status"] == "paused"
+
+    # Settle the first batch while the rollout is paused. The result endpoint
+    # only tracks active rollouts, so mark the agent directly.
+    with client.app.state.db.transaction() as conn:
+        conn.execute(
+            "UPDATE agent_rollout_agents SET status = 'succeeded', completed_at = ?"
+            " WHERE rollout_id = ? AND position = 0",
+            (utcnow_iso(), rollout_id),
+        )
+
+    resumed = client.post(
+        f"/api/agent-updates/rollouts/{rollout_id}/status",
+        json={"status": "active"},
+        headers=headers(admin),
+    )
+    assert resumed.status_code == 200, resumed.text
+    assert resumed.json()["status"] == "active"
+
+    detail = client.get(f"/api/agent-updates/rollouts/{rollout_id}", headers=headers(admin))
+    assert detail.status_code == 200, detail.text
+    by_pos = {a["position"]: a for a in detail.json()["agents"]}
+    # Resuming must direct the next batch immediately, not on the next sweep.
+    assert by_pos[1]["status"] == "directed"
+
+
 def test_rollback_creates_command(settings, monkeypatch):
     client, admin = _feed_app(settings, monkeypatch)
     agent = _enroll(client, admin, count=1)[0]

@@ -824,7 +824,8 @@ class AgentRolloutCreateIn(BaseModel):
 
 
 class AgentRolloutStatusIn(BaseModel):
-    status: Literal["completed", "paused", "cancelled"]
+    # "active" resumes a paused rollout (the dashboard's Resume button posts it).
+    status: Literal["active", "completed", "paused", "cancelled"]
 
 
 class AgentUpdateResultIn(BaseModel):

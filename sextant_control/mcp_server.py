@@ -38,7 +38,7 @@ except ImportError:  # pragma: no cover - exercised by production installs
 
 from . import __version__ as _PACKAGE_VERSION
 from .config import Settings
-from .db import Database
+from .db import Database, loads, utcnow_iso
 from .views import (
     agent_event_to_dict,
     agent_to_dict,
@@ -52,8 +52,8 @@ _LOG = logging.getLogger("sextant.mcp")
 
 TOKEN_PURPOSE = "mcp"
 _TOKEN_SECRET_SUFFIX = b"sextant-mcp-bearer:v1"
-DEFAULT_TOKEN_TTL_MINUTES = 60
-MAX_TOKEN_TTL_MINUTES = 10 * 60
+DEFAULT_TOKEN_TTL_MINUTES = 24 * 60
+MAX_TOKEN_TTL_MINUTES = 7 * 24 * 60
 
 # ---------------------------------------------------------------------------
 # Availability
@@ -410,18 +410,23 @@ class McpRuntime:
         queue_command: Callable[..., dict[str, Any]],
         send_agent_wake: Callable[..., dict[str, Any]],
         notification_to_dict: Callable[[sqlite3.Row], dict[str, Any]],
+        cancel_command: Callable[..., dict[str, Any]] | None = None,
     ) -> None:
         self._app = app
         self._dashboard_payload = dashboard_payload
         self._queue_command = queue_command
         self._send_agent_wake = send_agent_wake
         self._notification_to_dict = notification_to_dict
+        self._cancel_command = cancel_command
 
     def database(self):
         return self._app.state.db
 
     def settings(self):
         return self._app.state.settings
+
+    def store(self):
+        return self._app.state.store
 
     def notification_service(self):
         return self._app.state.notifications
@@ -430,10 +435,32 @@ class McpRuntime:
         return self._dashboard_payload(self.database(), self.settings())
 
     def queue_command(
-        self, agent_id: str, kind: str, args: dict[str, Any], user: dict[str, Any]
+        self,
+        agent_id: str,
+        kind: str,
+        args: dict[str, Any],
+        user: dict[str, Any],
+        *,
+        audit_action: str = "command.created",
+        extra_detail: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         return self._queue_command(
-            agent_id, kind, args, user, _fake_request(), self.database(), self.settings()
+            agent_id,
+            kind,
+            args,
+            user,
+            _fake_request(),
+            self.database(),
+            self.settings(),
+            audit_action=audit_action,
+            extra_detail=extra_detail,
+        )
+
+    def cancel_command(self, command_id: str, user: dict[str, Any]) -> dict[str, Any]:
+        if self._cancel_command is None:
+            raise RuntimeError("cancel_command is not available on this runtime")
+        return self._cancel_command(
+            command_id, user, _fake_request(), self.database(), self.settings()
         )
 
     def send_agent_wake(
@@ -560,8 +587,9 @@ def build_mcp_server(runtime: McpRuntime) -> tuple[Any, Any]:
         description="AI-assisted fleet control and testing for Sextant",
         instructions=(
             "You are an operator for the Sextant fleet console. Use the tools to inspect fleet state, "
-            "inspect agents, inspect notifications, docker hosts, and discovery findings, and dispatch "
-            "commands and wake packets to the fleet. Tool calls are audited server-side. "
+            "inspect agents, inspect notifications, docker hosts, and discovery findings, dispatch "
+            "commands and wake packets to the fleet, manage agent update rollouts, and read command "
+            "results. Tool calls are audited server-side. "
             "Never invent information the tools do not provide."
         ),
         version=_PACKAGE_VERSION,
@@ -636,15 +664,108 @@ def build_mcp_server(runtime: McpRuntime) -> tuple[Any, Any]:
         user = _require_user(runtime.database(), token)
         _require_operator(user, "dispatch_command")
         normalized = str(kind).strip().lower()
-        if normalized not in {"refresh", "service"}:
-            raise ToolError(
-                "kind must be one of refresh, service (got %r)" % normalized,
-            )
+        # The full command surface is available; queue_command enforces the
+        # per-kind validation, server policy, and the domain->admin gate.
         return runtime.queue_command(
             agent_id,
             normalized,
             args or {},
             user,
+        )
+
+    def _get_command(command_id: str, tail_chars: int) -> dict[str, Any]:
+        token = _access_token_from_context()
+        user = _require_user(runtime.database(), token)
+        del user
+        with runtime.database().connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM commands WHERE id = ?", (command_id.strip(),)
+            ).fetchone()
+        if row is None:
+            raise ToolError("Command not found.")
+        limit = max(0, min(65536, int(tail_chars)))
+        stdout = str(row["stdout"] or "")
+        stderr = str(row["stderr"] or "")
+
+        def _bounded(text: str) -> tuple[str, bool]:
+            if limit <= 0 or len(text) <= limit:
+                return text, len(text) > limit
+            return text[-limit:], True
+
+        stdout_tail, stdout_truncated = _bounded(stdout)
+        stderr_tail, stderr_truncated = _bounded(stderr)
+        return {
+            "command": {
+                "id": row["id"],
+                "agent_id": row["agent_id"],
+                "kind": row["kind"],
+                "args": loads(row["args"], {}),
+                "status": row["status"],
+                "created_by": row["created_by"],
+                "created_at": row["created_at"],
+                "dispatched_at": row["dispatched_at"] or "",
+                "completed_at": row["completed_at"] or "",
+                "exit_code": row["exit_code"],
+                "error": row["error"] or "",
+                "stdout": stdout_tail,
+                "stderr": stderr_tail,
+                "stdout_truncated": stdout_truncated,
+                "stderr_truncated": stderr_truncated,
+                "stdout_size": len(stdout),
+                "stderr_size": len(stderr),
+            }
+        }
+
+    def _list_commands(
+        agent_id: str,
+        status: str,
+        query: str,
+        limit: int,
+        offset: int,
+    ) -> dict[str, Any]:
+        token = _access_token_from_context()
+        user = _require_user(runtime.database(), token)
+        del user
+        cap = max(1, min(200, int(limit)))
+        rows, total = runtime.database().command_history(
+            agent_id.strip() or None,
+            limit=cap,
+            offset=max(0, int(offset)),
+            status=status.strip() or None,
+            query=query.strip() or None,
+        )
+        return {
+            "commands": [command_to_dict(row, full_output=False) for row in rows],
+            "total": total,
+            "limit": cap,
+            "offset": max(0, int(offset)),
+        }
+
+    def _cancel_command(command_id: str) -> dict[str, Any]:
+        token = _access_token_from_context()
+        user = _require_user(runtime.database(), token)
+        _require_operator(user, "cancel_command")
+        return runtime.cancel_command(command_id.strip(), user)
+
+    def _retry_command(command_id: str) -> dict[str, Any]:
+        token = _access_token_from_context()
+        user = _require_user(runtime.database(), token)
+        _require_operator(user, "retry_command")
+        with runtime.database().connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM commands WHERE id = ?", (command_id.strip(),)
+            ).fetchone()
+        if row is None:
+            raise ToolError("Command not found.")
+        if row["status"] not in {"failed", "cancelled"}:
+            raise ToolError("Only failed or cancelled commands can be retried.")
+        return runtime.queue_command(
+            row["agent_id"],
+            row["kind"],
+            loads(row["args"], {}),
+            user,
+            audit_action="command.retried",
+            extra_detail={"original_command_id": row["id"]},
         )
 
     def _dispatch_wol(
@@ -663,6 +784,215 @@ def build_mcp_server(runtime: McpRuntime) -> tuple[Any, Any]:
             AgentWakeIn(broadcast=broadcast, port=port, packets=packets),
             user,
         )
+
+    # -- rollout helpers ----------------------------------------------------
+
+    def _list_rollouts() -> dict[str, Any]:
+        token = _access_token_from_context()
+        _require_user(runtime.database(), token)
+        return {"rollouts": runtime.database().list_agent_rollouts()}
+
+    def _inspect_rollout(rollout_id: str) -> dict[str, Any]:
+        token = _access_token_from_context()
+        _require_user(runtime.database(), token)
+        rollout = runtime.database().get_agent_rollout(rollout_id.strip())
+        if rollout is None:
+            raise ToolError("Rollout not found.")
+        agents = runtime.database().get_rollout_agents(rollout["id"])
+        return {
+            **rollout,
+            "agents": agents,
+            "summary": {
+                "total": len(agents),
+                "pending": sum(1 for a in agents if a["status"] == "pending"),
+                "directed": sum(1 for a in agents if a["status"] == "directed"),
+                "succeeded": sum(1 for a in agents if a["status"] == "succeeded"),
+                "failed": sum(1 for a in agents if a["status"] == "failed"),
+            },
+        }
+
+    def _list_update_profiles() -> dict[str, Any]:
+        token = _access_token_from_context()
+        _require_user(runtime.database(), token)
+        database = runtime.database()
+        items = []
+        for profile in database.list_profiles():
+            profile_id = profile["id"]
+            with database.connection() as conn:
+                row = conn.execute(
+                    "SELECT agent_version, COUNT(*) AS n FROM agents WHERE profile_id = ? GROUP BY agent_version ORDER BY n DESC LIMIT 1",
+                    (profile_id,),
+                ).fetchone()
+            items.append(
+                {
+                    "profile_id": profile_id,
+                    "slug": profile["slug"],
+                    "name": profile["name"],
+                    "is_system": bool(profile["is_system"]),
+                    "agent_count": database.count_profile_agents(profile_id),
+                    "target_version": database.get_profile_agent_version(profile_id),
+                    "deployed_version": row["agent_version"] if row else "",
+                }
+            )
+        return {"profiles": items}
+
+    def _create_rollout(
+        profile_id: str,
+        target_version: str,
+        batch_size: int = 1,
+        validation: bool = False,
+        validation_seconds: int = 300,
+    ) -> dict[str, Any]:
+        from . import selfupdate
+        from .server import _prepare_agent_releases, _rollout_release, advance_rollout
+
+        token = _access_token_from_context()
+        user = _require_user(runtime.database(), token)
+        _require_admin(user, "create_rollout")
+        database = runtime.database()
+        config = runtime.settings()
+        profile = database.get_profile_by_id(profile_id.strip())
+        if profile is None:
+            raise ToolError("Profile not found.")
+        version = str(target_version).strip()
+        if not version:
+            raise ToolError("Target version is required.")
+        with database.connection() as conn:
+            existing = conn.execute(
+                "SELECT id, status FROM agent_rollouts WHERE profile_id = ? AND status IN ('active', 'paused') ORDER BY created_at DESC LIMIT 1",
+                (profile["id"],),
+            ).fetchone()
+        if existing is not None:
+            raise ToolError(
+                f"A {existing['status']} rollout ({existing['id']}) already exists for "
+                "this profile; complete or delete it first."
+            )
+        if _rollout_release(database, version) is None:
+            # The target wheel may not be in the store yet — stage it from the
+            # update feed before giving up.
+            try:
+                _prepare_agent_releases(
+                    database,
+                    runtime.store(),
+                    config,
+                    actor=user["username"],
+                    versions={version},
+                )
+            except selfupdate.UpdateError:
+                _LOG.debug("could not stage rollout target from feed", exc_info=True)
+            if _rollout_release(database, version) is None:
+                raise ToolError(
+                    "Target version is not available in the agent store, and the "
+                    "update feed could not stage it."
+                )
+        rollout = database.create_agent_rollout(
+            profile["id"],
+            version,
+            batch_size=int(batch_size),
+            validation=bool(validation),
+            validation_seconds=int(validation_seconds),
+        )
+        with database.connection() as conn:
+            rows = conn.execute(
+                "SELECT id FROM agents WHERE profile_id = ?", (profile["id"],)
+            ).fetchall()
+        position = 0
+        for row in rows:
+            database.ensure_rollout_agent(rollout["id"], row["id"], position)
+            position += 1
+        advance_rollout(rollout["id"], database, config)
+        database.audit(
+            user["username"],
+            "agent-update.rollout.create",
+            version,
+            {
+                "profile_id": profile["id"],
+                "batch_size": int(batch_size),
+                "validation": bool(validation),
+                "agent_count": position,
+            },
+        )
+        return database.get_agent_rollout(rollout["id"])
+
+    def _set_rollout_status(rollout_id: str, status: str) -> dict[str, Any]:
+        from .server import advance_rollout
+
+        token = _access_token_from_context()
+        user = _require_user(runtime.database(), token)
+        _require_admin(user, "set_rollout_status")
+        database = runtime.database()
+        rollout = database.get_agent_rollout(rollout_id.strip())
+        if rollout is None:
+            raise ToolError("Rollout not found.")
+        if rollout["status"] not in ("active", "paused"):
+            raise ToolError("Rollout is not active or paused.")
+        normalized = str(status).strip().lower()
+        if normalized not in ("active", "paused", "completed", "cancelled"):
+            raise ToolError(
+                "status must be one of active, paused, completed, cancelled "
+                "(got %r)" % status
+            )
+        database.update_agent_rollout_status(
+            rollout["id"],
+            normalized,
+            utcnow_iso() if normalized == "completed" else "",
+        )
+        database.audit(
+            user["username"],
+            "agent-update.rollout.status",
+            rollout["id"],
+            {"status": normalized},
+        )
+        if normalized == "active":
+            # Resume immediately instead of waiting for the next background sweep.
+            advance_rollout(rollout["id"], database, runtime.settings())
+        result = database.get_agent_rollout(rollout["id"])
+        return result if result is not None else {"id": rollout["id"]}
+
+    def _retry_rollout(rollout_id: str) -> dict[str, Any]:
+        from .server import advance_rollout
+
+        token = _access_token_from_context()
+        user = _require_user(runtime.database(), token)
+        _require_admin(user, "retry_rollout")
+        database = runtime.database()
+        rollout = database.get_agent_rollout(rollout_id.strip())
+        if rollout is None:
+            raise ToolError("Rollout not found.")
+        if rollout["status"] not in ("active", "paused"):
+            raise ToolError("Rollout is not active or paused.")
+        failed = database.get_rollout_agents_by_status(rollout["id"], "failed")
+        for agent_id in failed:
+            with database.transaction() as conn:
+                conn.execute(
+                    "UPDATE agent_rollout_agents SET status = 'pending', directed_at = NULL, completed_at = NULL, last_error = '' WHERE rollout_id = ? AND agent_id = ?",
+                    (rollout["id"], agent_id),
+                )
+        advance_rollout(rollout["id"], database, runtime.settings())
+        database.audit(
+            user["username"],
+            "agent-update.rollout.retry",
+            rollout["id"],
+            {"failed": len(failed)},
+        )
+        return database.get_agent_rollout(rollout["id"])
+
+    def _delete_rollout(rollout_id: str) -> dict[str, Any]:
+        token = _access_token_from_context()
+        user = _require_user(runtime.database(), token)
+        _require_admin(user, "delete_rollout")
+        database = runtime.database()
+        rollout = database.get_agent_rollout(rollout_id.strip())
+        if rollout is None:
+            raise ToolError("Rollout not found.")
+        database.delete_agent_rollout(rollout["id"])
+        database.audit(
+            user["username"],
+            "agent-update.rollout.delete",
+            rollout["id"],
+            {"profile_id": rollout["profile_id"], "target_version": rollout["target_version"]},
+        )
+        return {"deleted": rollout["id"]}
 
     def _tests_run_suite(selector: str, include_smoke: bool) -> dict[str, Any]:
         token = _access_token_from_context()
@@ -809,9 +1139,13 @@ def build_mcp_server(runtime: McpRuntime) -> tuple[Any, Any]:
         name="dispatch_command",
         title="Dispatch command",
         description=(
-            "Dispatch a command to an agent. Only non-destructive kinds are allowed "
-            "(refresh, service). Destructive kinds (shell, power, docker, domain, package, "
-            "managed configs) are not available through this tool. Operator access required."
+            "Queue a command for an agent and return immediately with the queued command "
+            "row (status 'queued'). Kinds: shell (args: command, shell=bash|powershell|cmd, "
+            "timeout=5-300s), power (action=shutdown|reboot|cancel, delay), service "
+            "(action, name), refresh, docker, discovery, package, managed_configs, domain "
+            "(admin only). The agent picks commands up on its next heartbeat (typically "
+            "within a minute); poll get_command for the result. Operator access required; "
+            "server policy, agent local ceilings, and per-kind gates still apply."
         ),
         annotations={
             "readOnlyHint": False,
@@ -827,6 +1161,77 @@ def build_mcp_server(runtime: McpRuntime) -> tuple[Any, Any]:
         return _tool_body(_dispatch_command, "dispatch_command")(
             agent_id, kind, args
         )
+
+    @mcp_server.tool(
+        name="get_command",
+        title="Get command",
+        description=(
+            "Return one command's status and bounded output (stdout/stderr tails, default "
+            "8 KB each; set tail_chars up to 65536). Poll this after dispatch_command until "
+            "the status is terminal (succeeded/failed/cancelled). Any signed-in user."
+        ),
+        annotations={
+            "readOnlyHint": True,
+            "idempotentHint": True,
+            "destructiveHint": False,
+        },
+    )
+    def get_command(command_id: str, tail_chars: int = 8192) -> dict[str, Any]:
+        return _tool_body(_get_command, "get_command")(command_id, tail_chars)
+
+    @mcp_server.tool(
+        name="list_commands",
+        title="List commands",
+        description=(
+            "Return command history (newest first), fleet-wide or for one agent, filtered by "
+            "status or free-text query. Output is preview-truncated; use get_command for the "
+            "full bounded output of one command. Any signed-in user."
+        ),
+        annotations={
+            "readOnlyHint": True,
+            "idempotentHint": True,
+            "destructiveHint": False,
+        },
+    )
+    def list_commands(
+        agent_id: str = "",
+        status: str = "",
+        query: str = "",
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        return _tool_body(_list_commands, "list_commands")(
+            agent_id, status, query, limit, offset
+        )
+
+    @mcp_server.tool(
+        name="cancel_command",
+        title="Cancel command",
+        description="Cancel a command that is still queued (not yet dispatched). Operator access required.",
+        annotations={
+            "readOnlyHint": False,
+            "idempotentHint": True,
+            "destructiveHint": True,
+        },
+    )
+    def cancel_command(command_id: str) -> dict[str, Any]:
+        return _tool_body(_cancel_command, "cancel_command")(command_id)
+
+    @mcp_server.tool(
+        name="retry_command",
+        title="Retry command",
+        description=(
+            "Re-queue a failed or cancelled command with its original arguments (creates a "
+            "new command). Operator access required."
+        ),
+        annotations={
+            "readOnlyHint": False,
+            "idempotentHint": False,
+            "destructiveHint": True,
+        },
+    )
+    def retry_command(command_id: str) -> dict[str, Any]:
+        return _tool_body(_retry_command, "retry_command")(command_id)
 
     @mcp_server.tool(
         name="dispatch_wol",
@@ -847,6 +1252,131 @@ def build_mcp_server(runtime: McpRuntime) -> tuple[Any, Any]:
         return _tool_body(_dispatch_wol, "dispatch_wol")(
             agent_id, broadcast, packets, port
         )
+
+    # -- rollout management tools --------------------------------------------
+
+    @mcp_server.tool(
+        name="list_rollouts",
+        title="List rollouts",
+        description="Return all agent update rollouts (newest first). Any signed-in user.",
+        annotations={
+            "readOnlyHint": True,
+            "idempotentHint": True,
+            "destructiveHint": False,
+        },
+    )
+    def list_rollouts() -> dict[str, Any]:
+        return _tool_body(_list_rollouts, "list_rollouts")()
+
+    @mcp_server.tool(
+        name="inspect_rollout",
+        title="Inspect rollout",
+        description=(
+            "Return one rollout with its per-agent progress (status, versions, errors) and a "
+            "pending/directed/succeeded/failed summary. Any signed-in user."
+        ),
+        annotations={
+            "readOnlyHint": True,
+            "idempotentHint": True,
+            "destructiveHint": False,
+        },
+    )
+    def inspect_rollout(rollout_id: str) -> dict[str, Any]:
+        return _tool_body(_inspect_rollout, "inspect_rollout")(rollout_id)
+
+    @mcp_server.tool(
+        name="list_update_profiles",
+        title="List update profiles",
+        description=(
+            "Return the agent profiles with agent counts, target version, and the most "
+            "deployed version — use this to pick a profile for create_rollout. Any signed-in user."
+        ),
+        annotations={
+            "readOnlyHint": True,
+            "idempotentHint": True,
+            "destructiveHint": False,
+        },
+    )
+    def list_update_profiles() -> dict[str, Any]:
+        return _tool_body(_list_update_profiles, "list_update_profiles")()
+
+    @mcp_server.tool(
+        name="create_rollout",
+        title="Create rollout",
+        description=(
+            "Create an agent update rollout for one profile: every agent on the profile is "
+            "queued and the first batch (batch_size agents) is directed at target_version "
+            "immediately. If the target wheel is not in the agent store yet it is staged from "
+            "the update feed first. Fails when the profile already has an active or paused "
+            "rollout. Admins only."
+        ),
+        annotations={
+            "readOnlyHint": False,
+            "idempotentHint": False,
+            "destructiveHint": True,
+        },
+    )
+    def create_rollout(
+        profile_id: str,
+        target_version: str,
+        batch_size: int = 1,
+        validation: bool = False,
+        validation_seconds: int = 300,
+    ) -> dict[str, Any]:
+        return _tool_body(_create_rollout, "create_rollout")(
+            profile_id,
+            target_version,
+            batch_size,
+            validation,
+            validation_seconds,
+        )
+
+    @mcp_server.tool(
+        name="set_rollout_status",
+        title="Set rollout status",
+        description=(
+            "Change an active or paused rollout's status: 'active' resumes a paused rollout "
+            "(directing the next batch immediately), 'paused' holds it, 'completed' or "
+            "'cancelled' ends it. Agents already directed are unaffected by pausing. "
+            "Admins only."
+        ),
+        annotations={
+            "readOnlyHint": False,
+            "idempotentHint": False,
+            "destructiveHint": True,
+        },
+    )
+    def set_rollout_status(rollout_id: str, status: str) -> dict[str, Any]:
+        return _tool_body(_set_rollout_status, "set_rollout_status")(rollout_id, status)
+
+    @mcp_server.tool(
+        name="retry_rollout",
+        title="Retry rollout",
+        description=(
+            "Reset all failed agents in an active or paused rollout to pending and advance "
+            "it again, so they are re-directed at the target version. Admins only."
+        ),
+        annotations={
+            "readOnlyHint": False,
+            "idempotentHint": False,
+            "destructiveHint": True,
+        },
+    )
+    def retry_rollout(rollout_id: str) -> dict[str, Any]:
+        return _tool_body(_retry_rollout, "retry_rollout")(rollout_id)
+
+    @mcp_server.tool(
+        name="delete_rollout",
+        title="Delete rollout",
+        description="Delete a rollout and its per-agent records (any status). Admins only.",
+        annotations={
+            "readOnlyHint": False,
+            "idempotentHint": True,
+            "destructiveHint": True,
+        },
+    )
+    def delete_rollout(rollout_id: str) -> dict[str, Any]:
+        return _tool_body(_delete_rollout, "delete_rollout")(rollout_id)
 
     @mcp_server.tool(
         name="tests_run_suite",

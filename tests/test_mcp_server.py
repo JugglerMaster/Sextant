@@ -5,7 +5,10 @@ from __future__ import annotations
 import json
 
 import time
+
+import pytest
 from sextant_control import mcp_server
+from sextant_control.db import loads, utcnow_iso
 from sextant_control.mcp_server import (
     mint_mcp_token,
     verify_mcp_token,
@@ -30,7 +33,7 @@ def _craft_token(secret_key, sub, exp):
     return f"{_b64encode(body)}.{_b64encode(signature)}"
 
 
-from tests.helpers import headers, enroll_agent
+from tests.helpers import headers, enroll_agent, login
 
 SECRET = b"test-secret-key-that-is-long-enough"
 
@@ -189,6 +192,7 @@ def test_mcp_tools_require_bearer_token_and_roles(client, admin, db):
         "invalid-token",
     )
     assert response.status_code == 401
+    assert "invalid or expired" in response.text.lower()
 
     response = _mcp_post(
         client,
@@ -197,6 +201,21 @@ def test_mcp_tools_require_bearer_token_and_roles(client, admin, db):
         "nonsense-token",
     )
     assert response.status_code == 401
+    assert "invalid or expired" in response.text.lower()
+
+
+def test_mcp_expired_token_gets_actionable_message(client, admin, db):
+    db.set_system_settings({"mcp": {"enabled": True}}, "system")
+    expired = _craft_token(SECRET, "admin", int(time.time()) - 60)
+    response = _mcp_post(
+        client,
+        "initialize",
+        {"protocolVersion": "2025-06-18", "clientInfo": {"name": "t", "version": "1"}},
+        expired,
+    )
+    assert response.status_code == 401
+    assert "expired" in response.text.lower()
+    assert "/mcp/auth" in response.text
 
 
 def test_mcp_inspect_fleet_via_tool_call(client, admin, db, monkeypatch):
@@ -392,3 +411,425 @@ def test_system_settings_patch_persists_mcp_enabled_toggle(client, admin):
     )
     assert response.status_code == 200, response.text
     assert response.json()["mcp"]["enabled"] is False
+
+
+# ─── Command tools ─────────────────────────────────────────────────
+
+
+def _issue_mcp_token(client, session: dict) -> str:
+    response = client.post(
+        "/mcp/auth",
+        headers={"x-csrf-token": session["csrf"]},
+        json={"csrf": session["csrf"]},
+    )
+    assert response.status_code == 200, response.text
+    return response.text.split('<span class="token">')[1].split("</span>")[0].strip()
+
+
+def _tool_payload(client, token: str, name: str, arguments: dict):
+    """Call a tool and return the raw MCP result envelope."""
+    response = _mcp_post(client, "tools/call", {"name": name, "arguments": arguments}, token)
+    assert response.status_code == 200, response.text
+    return json.loads(response.text.split("data: ", 1)[1])["result"]
+
+
+def _tool_data(client, token: str, name: str, arguments: dict):
+    """Call a tool and return the decoded JSON payload (fails on tool errors)."""
+    result = _tool_payload(client, token, name, arguments)
+    assert not result.get("isError"), result
+    return json.loads(result["content"][0]["text"])
+
+
+def _tool_error_text(result) -> str:
+    assert result.get("isError"), result
+    # Tool errors carry a plain-text message (e.g. "Error executing tool X: ...").
+    return str(result["content"][0]["text"]).lower()
+
+
+def _create_user(client, admin, username: str, role: str, password: str) -> dict:
+    from tests.helpers import login as login_helper
+
+    created = client.post(
+        "/api/users",
+        json={"username": username, "display_name": role.title(), "role": role, "password": password},
+        headers=headers(admin),
+    )
+    assert created.status_code == 200, created.text
+    return login_helper(client, username, password)
+
+
+def test_mcp_dispatch_shell_and_get_command(client, admin, db):
+    db.set_system_settings({"mcp": {"enabled": True}}, "system")
+    token = _issue_mcp_token(client, admin)
+    agent = enroll_agent(admin)
+
+    command = _tool_data(
+        client,
+        token,
+        "dispatch_command",
+        {
+            "agent_id": agent["agent_id"],
+            "kind": "shell",
+            "args": {"command": "echo hello", "shell": "bash", "timeout": 30},
+        },
+    )
+    assert command["status"] == "queued"
+    command_id = command["id"]
+
+    # Simulate the agent executing the command and reporting the result.
+    with db.transaction() as conn:
+        conn.execute(
+            "UPDATE commands SET status = 'succeeded', exit_code = 0, stdout = ?, completed_at = ?"
+            " WHERE id = ?",
+            ("hello\n", utcnow_iso(), command_id),
+        )
+
+    result = _tool_data(client, token, "get_command", {"command_id": command_id})
+    assert result["command"]["status"] == "succeeded"
+    assert result["command"]["stdout"] == "hello\n"
+    assert result["command"]["stdout_truncated"] is False
+    assert result["command"]["stdout_size"] == 6
+
+    # A missing command is a clean tool error.
+    result = _tool_payload(client, token, "get_command", {"command_id": "cmd_nope"})
+    assert "not found" in _tool_error_text(result)
+
+
+def test_mcp_get_command_output_is_bounded(client, admin, db):
+    db.set_system_settings({"mcp": {"enabled": True}}, "system")
+    token = _issue_mcp_token(client, admin)
+    agent = enroll_agent(admin)
+    command = _tool_data(
+        client, token, "dispatch_command", {"agent_id": agent["agent_id"], "kind": "refresh"}
+    )
+    command_id = command["id"]
+    big = "x" * 20000
+    with db.transaction() as conn:
+        conn.execute(
+            "UPDATE commands SET status = 'succeeded', exit_code = 0, stdout = ? WHERE id = ?",
+            (big, command_id),
+        )
+
+    result = _tool_data(
+        client, token, "get_command", {"command_id": command_id, "tail_chars": 100}
+    )
+    assert result["command"]["stdout"] == big[-100:]
+    assert result["command"]["stdout_truncated"] is True
+    assert result["command"]["stdout_size"] == 20000
+
+    # The default tail is 8 KB.
+    result = _tool_data(client, token, "get_command", {"command_id": command_id})
+    assert result["command"]["stdout"] == big[-8192:]
+    assert result["command"]["stdout_truncated"] is True
+
+
+def test_mcp_list_commands_filters(client, admin, db):
+    db.set_system_settings({"mcp": {"enabled": True}}, "system")
+    token = _issue_mcp_token(client, admin)
+    agent = enroll_agent(admin)
+    for _ in range(3):
+        _tool_data(
+            client, token, "dispatch_command", {"agent_id": agent["agent_id"], "kind": "refresh"}
+        )
+
+    result = _tool_data(client, token, "list_commands", {"agent_id": agent["agent_id"]})
+    assert result["total"] == 3
+    assert len(result["commands"]) == 3
+    assert all(c["status"] == "queued" for c in result["commands"])
+
+    result = _tool_data(
+        client, token, "list_commands", {"agent_id": agent["agent_id"], "status": "running"}
+    )
+    assert result["total"] == 0
+
+    result = _tool_data(client, token, "list_commands", {"query": "refresh"})
+    assert result["total"] == 3
+
+    result = _tool_data(client, token, "list_commands", {"agent_id": "does-not-exist"})
+    assert result["total"] == 0
+
+
+def test_mcp_cancel_queued_command(client, admin, db):
+    db.set_system_settings({"mcp": {"enabled": True}}, "system")
+    token = _issue_mcp_token(client, admin)
+    agent = enroll_agent(admin)
+    command = _tool_data(
+        client,
+        token,
+        "dispatch_command",
+        {
+            "agent_id": agent["agent_id"],
+            "kind": "shell",
+            "args": {"command": "sleep 60", "shell": "bash"},
+        },
+    )
+    command_id = command["id"]
+
+    cancelled = _tool_data(client, token, "cancel_command", {"command_id": command_id})
+    assert cancelled["status"] == "cancelled"
+    assert "cancel" in cancelled["error"].lower()
+
+    rows, total = db.audit_history(limit=20, action="command.cancelled")
+    assert total == 1
+    assert rows[0]["actor"] == "admin"
+
+    # Cancelling again is a clean error.
+    result = _tool_payload(client, token, "cancel_command", {"command_id": command_id})
+    assert "queued" in _tool_error_text(result)
+
+
+def test_mcp_retry_command_requeues(client, admin, db):
+    db.set_system_settings({"mcp": {"enabled": True}}, "system")
+    token = _issue_mcp_token(client, admin)
+    agent = enroll_agent(admin)
+    command = _tool_data(
+        client,
+        token,
+        "dispatch_command",
+        {
+            "agent_id": agent["agent_id"],
+            "kind": "shell",
+            "args": {"command": "echo retry", "shell": "bash"},
+        },
+    )
+    command_id = command["id"]
+    with db.transaction() as conn:
+        conn.execute(
+            "UPDATE commands SET status = 'failed', error = 'boom', completed_at = ? WHERE id = ?",
+            (utcnow_iso(), command_id),
+        )
+
+    retried = _tool_data(client, token, "retry_command", {"command_id": command_id})
+    assert retried["status"] == "queued"
+    new_id = retried["id"]
+    assert new_id != command_id
+
+    with db.connection() as conn:
+        row = conn.execute("SELECT kind, args, created_by FROM commands WHERE id = ?", (new_id,)).fetchone()
+    assert row["kind"] == "shell"
+    assert loads(row["args"], {})["command"] == "echo retry"
+
+    rows, total = db.audit_history(limit=20, action="command.retried")
+    assert total == 1
+    assert rows[0]["detail"].find(command_id) >= 0
+
+    # The queued retry cannot itself be retried.
+    result = _tool_payload(client, token, "retry_command", {"command_id": new_id})
+    assert "failed or cancelled" in _tool_error_text(result)
+
+
+def test_mcp_command_tools_role_gates(client, admin, db):
+    db.set_system_settings({"mcp": {"enabled": True}}, "system")
+    agent = enroll_agent(admin)
+    admin_token = _issue_mcp_token(client, admin)
+    command = _tool_data(
+        client, admin_token, "dispatch_command", {"agent_id": agent["agent_id"], "kind": "refresh"}
+    )
+    command_id = command["id"]
+
+    # Creating a user logs in as that user, which replaces the session cookie.
+    reader = _create_user(client, admin, "mcpreader", "viewer", "reader password 123")
+    reader_token = _issue_mcp_token(client, reader)
+
+    # Any signed-in user can read commands.
+    result = _tool_data(client, reader_token, "get_command", {"command_id": command_id})
+    assert result["command"]["id"] == command_id
+    result = _tool_data(client, reader_token, "list_commands", {})
+    assert result["total"] >= 1
+
+    # Operators are required for cancel/retry.
+    for name in ("cancel_command", "retry_command"):
+        result = _tool_payload(client, reader_token, name, {"command_id": command_id})
+        assert "operator access" in _tool_error_text(result)
+
+
+def test_mcp_dispatch_domain_requires_admin(client, admin, db):
+    db.set_system_settings({"mcp": {"enabled": True}}, "system")
+    agent = enroll_agent(admin)
+    admin_token = _issue_mcp_token(client, admin)
+    arguments = {"agent_id": agent["agent_id"], "kind": "domain", "args": {"action": "status"}}
+
+    # Creating a user logs in as that user, which replaces the session cookie;
+    # the admin's MCP token was already minted and stays valid.
+    operator = _create_user(client, admin, "mcpnonadmin", "operator", "nonadmin password 1")
+    operator_token = _issue_mcp_token(client, operator)
+
+    result = _tool_payload(client, operator_token, "dispatch_command", arguments)
+    assert "administrator" in _tool_error_text(result)
+
+    # An admin passes the gate and the command queues.
+    command = _tool_data(client, admin_token, "dispatch_command", arguments)
+    assert command["status"] == "queued"
+    assert command["kind"] == "domain"
+
+
+# ─── Rollout tools ─────────────────────────────────────────────────
+
+
+@pytest.fixture()
+def feed_mcp(settings, monkeypatch):
+    """Feed-stubbed app with MCP enabled; yields ``(client, admin, token)``.
+
+    The TestClient stays open for the whole test so the app's lifespan — and
+    the mounted MCP sub-app — is live when tools are called. (A closed
+    TestClient still answers REST routes, but /mcp returns 503.)
+    """
+    import hashlib
+    from dataclasses import replace
+    from pathlib import Path
+
+    from fastapi.testclient import TestClient
+
+    from sextant_control import selfupdate, updates
+    from sextant_control.server import create_app
+    from tests.test_agent_rollouts import _feed_release
+
+    feed = [_feed_release("0.9.1")]
+    monkeypatch.setattr(updates, "list_releases", lambda feed_url, limit=30: feed)
+
+    def fake_download(url, destination, **kwargs):
+        data = b"wheel"
+        Path(destination).write_bytes(data)
+        return {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+    monkeypatch.setattr(selfupdate, "download_artifact", fake_download)
+    app = create_app(replace(settings, update_feed="github:owner/repo"))
+    with TestClient(app) as client:
+        admin = login(client)
+        client.app.state.db.set_system_settings({"mcp": {"enabled": True}}, "system")
+        yield client, admin, _issue_mcp_token(client, admin)
+
+
+def test_mcp_rollout_tools_full_cycle(feed_mcp):
+    from tests.test_agent_rollouts import _enroll
+
+    client, admin, token = feed_mcp
+    _enroll(client, admin, count=2)
+    db = client.app.state.db
+
+    # Pick a profile.
+    profiles = _tool_data(client, token, "list_update_profiles", {})
+    workstation = next(
+        p for p in profiles["profiles"] if p["profile_id"] == "prof_workstation"
+    )
+    assert workstation["agent_count"] == 2
+    assert workstation["slug"] == "workstation"
+
+    # Create a rollout.
+    rollout = _tool_data(
+        client,
+        token,
+        "create_rollout",
+        {"profile_id": "prof_workstation", "target_version": "0.9.1", "batch_size": 1},
+    )
+    assert rollout["status"] == "active"
+    assert rollout["target_version"] == "0.9.1"
+    assert rollout["batch_size"] == 1
+    rollout_id = rollout["id"]
+
+    # A duplicate active rollout for the same profile is rejected.
+    result = _tool_payload(
+        client,
+        token,
+        "create_rollout",
+        {"profile_id": "prof_workstation", "target_version": "0.9.1"},
+    )
+    assert "already exists" in _tool_error_text(result)
+
+    detail = _tool_data(client, token, "inspect_rollout", {"rollout_id": rollout_id})
+    assert detail["summary"] == {
+        "total": 2,
+        "pending": 1,
+        "directed": 1,
+        "succeeded": 0,
+        "failed": 0,
+    }
+
+    # Pause.
+    paused = _tool_data(
+        client, token, "set_rollout_status", {"rollout_id": rollout_id, "status": "paused"}
+    )
+    assert paused["status"] == "paused"
+
+    # Settle the first batch while the rollout is paused.
+    with db.transaction() as conn:
+        conn.execute(
+            "UPDATE agent_rollout_agents SET status = 'succeeded', completed_at = ?"
+            " WHERE rollout_id = ? AND position = 0",
+            (utcnow_iso(), rollout_id),
+        )
+
+    # Resuming directs the next batch immediately.
+    resumed = _tool_data(
+        client, token, "set_rollout_status", {"rollout_id": rollout_id, "status": "active"}
+    )
+    assert resumed["status"] == "active"
+    detail = _tool_data(client, token, "inspect_rollout", {"rollout_id": rollout_id})
+    by_pos = {a["position"]: a for a in detail["agents"]}
+    assert by_pos[1]["status"] == "directed"
+
+    # The rollout shows up in the list, then gets deleted.
+    listing = _tool_data(client, token, "list_rollouts", {})
+    assert any(r["id"] == rollout_id for r in listing["rollouts"])
+
+    deleted = _tool_data(client, token, "delete_rollout", {"rollout_id": rollout_id})
+    assert deleted == {"deleted": rollout_id}
+    listing = _tool_data(client, token, "list_rollouts", {})
+    assert all(r["id"] != rollout_id for r in listing["rollouts"])
+
+    # Missing rollouts are clean errors.
+    result = _tool_payload(client, token, "inspect_rollout", {"rollout_id": "rollout_nope"})
+    assert "not found" in _tool_error_text(result)
+
+
+def test_mcp_retry_rollout_resets_failed_agents(feed_mcp):
+    from tests.test_agent_rollouts import _enroll
+
+    client, admin, token = feed_mcp
+    _enroll(client, admin, count=1)
+    db = client.app.state.db
+
+    rollout = _tool_data(
+        client,
+        token,
+        "create_rollout",
+        {"profile_id": "prof_workstation", "target_version": "0.9.1"},
+    )
+    rollout_id = rollout["id"]
+
+    # Simulate the update failing on the agent.
+    with db.transaction() as conn:
+        conn.execute(
+            "UPDATE agent_rollout_agents SET status = 'failed', last_error = 'disk full'"
+            " WHERE rollout_id = ?",
+            (rollout_id,),
+        )
+
+    retried = _tool_data(client, token, "retry_rollout", {"rollout_id": rollout_id})
+    assert retried["status"] == "active"
+    detail = _tool_data(client, token, "inspect_rollout", {"rollout_id": rollout_id})
+    assert detail["summary"]["failed"] == 0
+    assert detail["summary"]["directed"] == 1
+
+    rows, total = db.audit_history(limit=20, action="agent-update.rollout.retry")
+    assert total == 1
+
+
+def test_mcp_rollout_tools_require_admin(feed_mcp):
+    client, admin, _ = feed_mcp
+    operator = _create_user(client, admin, "mcpops", "operator", "mcpops password 1")
+    token = _issue_mcp_token(client, operator)
+
+    mutating = (
+        ("create_rollout", {"profile_id": "prof_workstation", "target_version": "0.9.1"}),
+        ("set_rollout_status", {"rollout_id": "rollout_x", "status": "paused"}),
+        ("retry_rollout", {"rollout_id": "rollout_x"}),
+        ("delete_rollout", {"rollout_id": "rollout_x"}),
+    )
+    for name, arguments in mutating:
+        result = _tool_payload(client, token, name, arguments)
+        assert "admin access" in _tool_error_text(result)
+
+    # Read-only rollout tools are available to any signed-in user.
+    _tool_data(client, token, "list_rollouts", {})
+    _tool_data(client, token, "list_update_profiles", {})

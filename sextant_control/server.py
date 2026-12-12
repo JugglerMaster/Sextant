@@ -1010,6 +1010,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         queue_command=queue_command,
                         send_agent_wake=send_agent_wake,
                         notification_to_dict=_notification_to_dict,
+                        cancel_command=cancel_queued_command,
                     )
                     mcp_session_manager, mcp_sub_app = _mcp.build_mcp_server(mcp_runtime)
                     _app.state.mcp_sub_app = mcp_sub_app
@@ -1471,6 +1472,53 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             row = conn.execute("SELECT * FROM commands WHERE id = ?", (command_id,)).fetchone()
         notify_dashboard()
         return command_to_dict(row)
+
+    def cancel_queued_command(
+        command_id: str,
+        user: dict[str, Any],
+        request: Request,
+        database: Database,
+        config: Settings,
+    ) -> dict[str, Any]:
+        """Cancel a queued command (audit + dashboard notify); raises HTTPException."""
+        with database.transaction() as conn:
+            row = conn.execute("SELECT * FROM commands WHERE id = ?", (command_id,)).fetchone()
+            if row is None:
+                raise HTTPException(status_code=404, detail="Command not found.")
+            if row["status"] != "queued":
+                raise HTTPException(
+                    status_code=409,
+                    detail="Only commands still queued for an agent can be cancelled.",
+                )
+            conn.execute(
+                """UPDATE commands SET status = 'cancelled', completed_at = ?, error = ?
+                   WHERE id = ? AND status = 'queued'""",
+                (utcnow_iso(), "Cancelled by operator before dispatch.", command_id),
+            )
+            if row["kind"] == "docker":
+                args = loads(row["args"], {})
+                if isinstance(args, dict) and str(args.get("action", "")).startswith("compose."):
+                    conn.execute(
+                        """UPDATE docker_deployments
+                           SET status = 'cancelled', finished_at = ?, error = ?
+                           WHERE command_id = ? AND status IN ('queued', 'running')""",
+                        (
+                            utcnow_iso(),
+                            "Cancelled by operator before dispatch.",
+                            command_id,
+                        ),
+                    )
+            database.audit(
+                actor=user["username"],
+                action="command.cancelled",
+                target=row["agent_id"],
+                detail={"command_id": command_id},
+                ip=client_ip(request, config.trust_proxy),
+                conn=conn,
+            )
+            updated = conn.execute("SELECT * FROM commands WHERE id = ?", (command_id,)).fetchone()
+        notify_dashboard()
+        return command_to_dict(updated)
 
     def resolve_agent_profile(conn: sqlite3.Connection, value: str) -> sqlite3.Row:
         profile_row = conn.execute(
@@ -4321,44 +4369,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         database: Database = Depends(get_db),
         config: Settings = Depends(get_settings),
     ) -> dict[str, Any]:
-        with database.transaction() as conn:
-            row = conn.execute("SELECT * FROM commands WHERE id = ?", (command_id,)).fetchone()
-            if row is None:
-                raise HTTPException(status_code=404, detail="Command not found.")
-            if row["status"] != "queued":
-                raise HTTPException(
-                    status_code=409,
-                    detail="Only commands still queued for an agent can be cancelled.",
-                )
-            conn.execute(
-                """UPDATE commands SET status = 'cancelled', completed_at = ?, error = ?
-                   WHERE id = ? AND status = 'queued'""",
-                (utcnow_iso(), "Cancelled by operator before dispatch.", command_id),
-            )
-            if row["kind"] == "docker":
-                args = loads(row["args"], {})
-                if isinstance(args, dict) and str(args.get("action", "")).startswith("compose."):
-                    conn.execute(
-                        """UPDATE docker_deployments
-                           SET status = 'cancelled', finished_at = ?, error = ?
-                           WHERE command_id = ? AND status IN ('queued', 'running')""",
-                        (
-                            utcnow_iso(),
-                            "Cancelled by operator before dispatch.",
-                            command_id,
-                        ),
-                    )
-            database.audit(
-                actor=user["username"],
-                action="command.cancelled",
-                target=row["agent_id"],
-                detail={"command_id": command_id},
-                ip=client_ip(request, config.trust_proxy),
-                conn=conn,
-            )
-            updated = conn.execute("SELECT * FROM commands WHERE id = ?", (command_id,)).fetchone()
-        notify_dashboard()
-        return command_to_dict(updated)
+        return cancel_queued_command(command_id, user, request, database, config)
 
     @app.post("/api/commands/{command_id}/retry")
     def retry_command(
@@ -8614,6 +8625,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             {"status": payload.status},
             ip=client_ip(request, config.trust_proxy),
         )
+        if payload.status == "active":
+            # Resume immediately instead of waiting for the next background sweep.
+            advance_rollout(rollout_id, database, config)
         return database.get_agent_rollout(rollout_id)
 
     @app.post("/api/agent-updates/rollouts/{rollout_id}/retry")
@@ -9976,6 +9990,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 })
                 await send({"type": "http.response.body", "body": body})
                 return
+            # A bearer token that fails verification (expired, tampered, or
+            # minted by another install) gets an actionable message instead of
+            # the SDK's bare 401.
+            auth_header = ""
+            for name, value in scope.get("headers", []):
+                if name == b"authorization":
+                    auth_header = value.decode("latin-1")
+                    break
+            if auth_header.lower().startswith("bearer "):
+                token = auth_header[7:].strip()
+                if _mcp.verify_mcp_token(token, app.state.settings.secret_key) is None:
+                    detail = "MCP token is invalid or expired. Mint a new one at /mcp/auth."
+                    body = _json.dumps({"detail": detail}).encode("utf-8")
+                    await send({
+                        "type": "http.response.start",
+                        "status": 401,
+                        "headers": [
+                            (b"content-type", b"application/json"),
+                            (b"content-length", str(len(body)).encode("ascii")),
+                        ],
+                    })
+                    await send({"type": "http.response.body", "body": body})
+                    return
             sub = app.state.mcp_sub_app
             if sub is None:
                 body = _json.dumps({"detail": "MCP server is not running."}).encode("utf-8")

@@ -4,6 +4,45 @@ All notable changes to Sextant are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 semantic versioning.
 
+## [0.8.30] - 2026-12-12
+
+### Added
+
+- **MCP command tools.** `dispatch_command` now accepts every command kind the
+  REST API allows — `shell`, `power`, `service`, `refresh`, `docker`,
+  `discovery`, `package`, and `managed_configs` (`domain` is admin-only) — with
+  the same role gates, policy checks, and audit trail as the dashboard. New
+  tools: `get_command` (status plus bounded stdout/stderr tails, any user),
+  `list_commands` (history with status/text filters, any user),
+  `cancel_command` and `retry_command` (operator). There is deliberately no
+  blocking wait tool; clients poll `get_command`.
+- **MCP rollout-management tools.** `list_rollouts`, `inspect_rollout`, and
+  `list_update_profiles` are available to any signed-in user; `create_rollout`,
+  `set_rollout_status`, `retry_rollout`, and `delete_rollout` are admin-only
+  and replicate the REST rollout semantics (duplicate active/paused rollouts
+  rejected, target wheel auto-staged, resume directs the next batch
+  immediately).
+- **Documented agent workflow** in docs/MCP.md: `inspect_agent` → wake if
+  offline → `dispatch_command` → poll `get_command` → `cancel_command` if
+  needed, plus the rollout workflow.
+
+### Changed
+
+- **MCP bearer tokens live longer.** Default lifetime is now 24 hours (was 1
+  hour) and the cap is 7 days (was 10 hours), so agent-driven sessions no
+  longer die mid-workflow. `SEXTANT_MCP_TOKEN_TTL_MINUTES` still overrides.
+- **Resuming a rollout directs the next batch immediately** instead of waiting
+  for the 30-second background sweep.
+
+### Fixed
+
+- **Resuming a paused rollout no longer returns 422.** The status update model
+  did not accept `"active"`, so the dashboard resume button failed even though
+  the API docs described it.
+- **Expired MCP tokens now fail with an actionable message.** The `/mcp` gate
+  returns a `401` whose body says the token is invalid or expired and points
+  at `/mcp/auth`, instead of the SDK's bare `401`.
+
 ## [0.8.29] - 2026-12-12
 
 ### Fixed
