@@ -333,6 +333,13 @@ sudo systemctl restart samba-ad-dc
 Use a private CA (step-ca or your existing PKI) rather than a public CA. The
 certificate needs `DNS:dc1.corp.example.com` and the server-auth EKU.
 
+Alternatively, replace the auto-generated files in place: with no `tls`
+directives in `smb.conf`, Samba serves the default
+`/var/lib/samba/private/tls/{cert,key,ca}.pem`, so installing a private-CA +
+SAN cert there (back up the originals first) and restarting `samba-ad-dc` is
+enough. Keep the CA key somewhere safe for reissuance, e.g.
+`/etc/samba/tls/ca.key` (0600) alongside `ca.crt`.
+
 ### Test the LDAP bind Sextant will use
 
 ```bash

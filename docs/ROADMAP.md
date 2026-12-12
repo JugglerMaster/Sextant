@@ -330,6 +330,19 @@ Operational follow-up, in order: fully configure the domain (Samba AD DC per
 [domain join](DOMAIN_JOIN.md) flow — after which domain accounts bypass UAC
 token filtering and this policy mainly serves workgroup/lab hosts.
 
+Domain status (2026-12-12): the Samba AD DC is configured and verified end to
+end — DNS zones and forwarders, LDAPS from the Sextant host with certificate
+validation, and clock sync on the DC and its members. The DC's LDAPS
+certificate was replaced with a private-CA certificate carrying a proper DNS
+SAN, replacing Samba's auto-generated CN-only certificate; the CA key is
+persisted on the DC for reissuance, and its bundle is what the server pins via
+`SEXTANT_LDAP_CA_CERT`. Two Linux hosts are domain-joined with SSSD logins
+working, and directory role mapping (admin groups) is confirmed over LDAPS.
+Remaining, in order: set router DHCP option 6 to the DC so future clients can
+resolve domain SRV records; join the first Windows client through the
+domain-join flow; and recover the one workstation whose agent is stranded on
+an old release (needs physical access or a domain admin session).
+
 ## Suggested milestones
 
 ### v0.2 — hardening (current)
