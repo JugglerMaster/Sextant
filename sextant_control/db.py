@@ -2995,7 +2995,9 @@ class Database:
                 """SELECT r.*, a.name AS agent_name, a.hostname AS agent_hostname, a.agent_version AS current_version
                    FROM agent_rollout_agents r
                    JOIN agents a ON a.id = r.agent_id
-                   ORDER BY r.position ASC, a.name COLLATE NOCASE"""
+                   WHERE r.rollout_id = ?
+                   ORDER BY r.position ASC, a.name COLLATE NOCASE""",
+                (rollout_id,),
             ).fetchall()
             return [
                 {

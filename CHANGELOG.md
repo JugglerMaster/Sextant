@@ -4,6 +4,19 @@ All notable changes to Sextant are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 semantic versioning.
 
+## [0.8.31] - 2026-12-12
+
+### Fixed
+
+- **Rollout agent rows are scoped to their own rollout.** The query behind
+  rollout inspection and batch advancement selected every
+  `agent_rollout_agents` row in the database instead of only the requested
+  rollout's — with more than one rollout on record, `inspect_rollout` showed
+  mixed rows from old rollouts, and `advance_rollout` could compute batches
+  from another rollout's agents (a settled rollout could be held open, or a
+  batch could advance on another rollout's pending rows). Every other
+  rollout query already filtered by rollout id.
+
 ## [0.8.30] - 2026-12-12
 
 ### Added

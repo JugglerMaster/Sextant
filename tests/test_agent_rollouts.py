@@ -499,6 +499,56 @@ def test_advance_rollout_directs_next_batch(settings, db):
     assert by_id["agent-f4"]["status"] == "pending"
 
 
+def test_rollout_agents_are_scoped_to_their_rollout(settings, db):
+    now = utcnow_iso()
+    with db.transaction() as conn:
+        for agent_id, name, machine in (
+            ("agent-h1", "agent h1", "machine-h1"),
+            ("agent-h2", "agent h2", "machine-h2"),
+        ):
+            conn.execute(
+                "INSERT INTO agents (id, name, hostname, machine_id, os, token_hash, agent_version, profile_id, enrolled_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (agent_id, name, f"{agent_id}.example", machine, "linux", "hash", "0.8.0", "prof_workstation", now),
+            )
+        conn.execute(
+            """INSERT INTO agent_rollouts (id, profile_id, target_version, batch_size, validation, validation_seconds, status, created_at, updated_at)
+               VALUES ('rollout-h1', 'prof_workstation', '0.9.1', 1, 0, 300, 'active', ?, ?)""",
+            (now, now),
+        )
+        conn.execute(
+            """INSERT INTO agent_rollouts (id, profile_id, target_version, batch_size, validation, validation_seconds, status, created_at, updated_at)
+               VALUES ('rollout-h2', 'prof_workstation', '0.9.2', 1, 0, 300, 'active', ?, ?)""",
+            (now, now),
+        )
+        conn.execute(
+            "INSERT INTO agent_rollout_agents (rollout_id, agent_id, position, status) VALUES ('rollout-h1', 'agent-h1', 0, 'succeeded')",
+        )
+        conn.execute(
+            "INSERT INTO agent_rollout_agents (rollout_id, agent_id, position, status) VALUES ('rollout-h2', 'agent-h1', 0, 'pending')",
+        )
+        conn.execute(
+            "INSERT INTO agent_rollout_agents (rollout_id, agent_id, position, status) VALUES ('rollout-h2', 'agent-h2', 1, 'pending')",
+        )
+
+    # Per-rollout views stay scoped to their own rollout, even when the same
+    # agent participates in several rollouts at overlapping positions.
+    assert [a["agent_id"] for a in db.get_rollout_agents("rollout-h1")] == ["agent-h1"]
+    assert [a["agent_id"] for a in db.get_rollout_agents("rollout-h2")] == ["agent-h1", "agent-h2"]
+
+    # A settled rollout completes instead of being held open by pending rows
+    # belonging to another rollout.
+    advance_rollout("rollout-h1", db, settings)
+    assert db.get_agent_rollout("rollout-h1")["status"] == "completed"
+
+    # The other rollout is unaffected and still directs its own first batch.
+    advance_rollout("rollout-h2", db, settings)
+    by_id = {a["agent_id"]: a for a in db.get_rollout_agents("rollout-h2")}
+    assert by_id["agent-h1"]["status"] == "directed"
+    assert by_id["agent-h2"]["status"] == "pending"
+    assert db.get_agent_rollout("rollout-h2")["status"] == "active"
+
+
 def test_advance_rollout_respects_validation_window(settings, db):
     now = utcnow_iso()
     with db.transaction() as conn:
