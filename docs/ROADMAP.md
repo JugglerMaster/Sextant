@@ -338,10 +338,14 @@ SAN, replacing Samba's auto-generated CN-only certificate; the CA key is
 persisted on the DC for reissuance, and its bundle is what the server pins via
 `SEXTANT_LDAP_CA_CERT`. Two Linux hosts are domain-joined with SSSD logins
 working, and directory role mapping (admin groups) is confirmed over LDAPS.
-Remaining, in order: set router DHCP option 6 to the DC so future clients can
-resolve domain SRV records; join the first Windows client through the
-domain-join flow; and recover the one workstation whose agent is stranded on
-an old release (needs physical access or a domain admin session).
+Client DNS/DHCP rollout is done: DHCP is served by Pi-hole on the Sextant host
+(not the router), which forwards the realm zones to the DC and hands out DHCP
+option 6 with the DC first and Pi-hole second; realm A/SRV/NS records resolve
+through it end to end. The nightly DC backup job was fixed after a cloud-init
+`/etc/hosts` rewrite broke name-based `finddc` (see [SAMBA_AD.md](SAMBA_AD.md)
+§14), and the workstation stranded on an old release recovered itself and is
+current. Remaining: join the first Windows client through the domain-join
+flow.
 
 ## Suggested milestones
 

@@ -682,6 +682,15 @@ sudo samba-tool domain backup online \
   -U Administrator
 ```
 
+`--server` may be a hostname, but Samba then resolves it and runs a CLDAP
+lookup (`finddc`) to locate the DC. On Debian cloud images that hostname
+usually resolves to `127.0.1.1` — the address `manage_etc_hosts` maps the FQDN
+to in `/etc/hosts`, and cloud-init rewrites the file on every boot — and CLDAP
+over secondary loopback aliases fails with `The object was not found` even
+though the DC is healthy. For scripted backups, pass an address instead:
+`--server=127.0.0.1` or the DC's real IP. Client discovery is unaffected:
+clients find the DC through DNS SRV records, not `/etc/hosts`.
+
 Copy the resulting tar file off-host, encrypt it, and keep a retention policy.
 It contains the directory database and SYSVOL.
 
@@ -847,6 +856,7 @@ joins even though `systemctl status` looks healthy.
 | `samba-ad-dc` will not start | Unit masked; `smbd`/`nmbd`/`winbind` conflict; `testparm`; journal |
 | SYSVOL ACL errors | `samba-tool ntacl sysvolcheck`; `samba-tool ntacl sysvolreset` |
 | `samba-tool` asks for credentials | `kinit administrator@REALM` or pass `-U Administrator` |
+| Backup or join fails with `The object was not found` | `--server` hostname resolves to `127.0.1.1` in `/etc/hosts`; CLDAP/finddc fails over secondary loopback aliases — use `--server=127.0.0.1` or the DC's IP (see §14) |
 
 ### Service principals and `kinit`
 
