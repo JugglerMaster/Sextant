@@ -319,19 +319,53 @@ def _alert_key_part(value: Any) -> str:
     return quote(str(value), safe="").replace("%", "!")
 
 
-def _agent_alerts(disks: list[dict], gpus: list[dict], services: list[dict], mem_pct: float) -> list[dict]:
+# Default disk/memory alert thresholds in percent. A threshold of 0 disables
+# that level fleet-wide; kept in sync with the SEXTANT_ALERT_* environment
+# knobs parsed by Settings.from_env.
+DEFAULT_ALERT_THRESHOLDS = {
+    "disk_warning": 80,
+    "disk_critical": 90,
+    "memory_warning": 80,
+    "memory_critical": 90,
+}
+
+
+def alert_thresholds(settings: Settings | None = None) -> dict[str, int]:
+    """Resolve server settings into the threshold map used by _agent_alerts."""
+    if settings is None:
+        return dict(DEFAULT_ALERT_THRESHOLDS)
+    return {
+        "disk_warning": settings.alert_disk_warning_pct,
+        "disk_critical": settings.alert_disk_critical_pct,
+        "memory_warning": settings.alert_memory_warning_pct,
+        "memory_critical": settings.alert_memory_critical_pct,
+    }
+
+
+def _agent_alerts(
+    disks: list[dict],
+    gpus: list[dict],
+    services: list[dict],
+    mem_pct: float,
+    thresholds: dict[str, int] | None = None,
+) -> list[dict]:
+    limits = {**DEFAULT_ALERT_THRESHOLDS, **(thresholds or {})}
+    disk_warning = max(0, int(limits.get("disk_warning") or 0))
+    disk_critical = max(0, int(limits.get("disk_critical") or 0))
+    memory_warning = max(0, int(limits.get("memory_warning") or 0))
+    memory_critical = max(0, int(limits.get("memory_critical") or 0))
     alerts: list[dict] = []
     for disk in disks:
         mount = disk.get("mount") or "?"
         pct = float(disk.get("percent") or 0)
         key = f"disk:{_alert_key_part(mount)}"
-        if pct >= 90:
+        if disk_critical and pct >= disk_critical:
             alerts.append({"key": key, "level": "critical", "message": f"Disk {mount} is {pct:.0f}% full"})
-        elif pct >= 80:
+        elif disk_warning and pct >= disk_warning:
             alerts.append({"key": key, "level": "warning", "message": f"Disk {mount} is {pct:.0f}% full"})
-    if mem_pct >= 90:
+    if memory_critical and mem_pct >= memory_critical:
         alerts.append({"key": "memory", "level": "critical", "message": f"Memory is {mem_pct:.0f}% used"})
-    elif mem_pct >= 80:
+    elif memory_warning and mem_pct >= memory_warning:
         alerts.append({"key": "memory", "level": "warning", "message": f"Memory is {mem_pct:.0f}% used"})
     for index, gpu in enumerate(gpus):
         temp = float(gpu.get("temp_c") or 0)
@@ -439,7 +473,7 @@ def agent_to_dict(
     startup = loads(row["startup"], [])
     mem_pct = float(row["mem_pct"] or 0)
     alerts = _decorate_alerts(
-        _agent_alerts(disks, gpus, services, mem_pct),
+        _agent_alerts(disks, gpus, services, mem_pct, alert_thresholds(settings)),
         alert_states,
         now,
         settings.alert_ack_ttl_hours,

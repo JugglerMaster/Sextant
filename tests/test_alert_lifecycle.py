@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
@@ -280,3 +281,29 @@ def test_alert_actions_remain_operator_only(app, client, admin):
             ).status_code
             == 403
         )
+
+
+def test_disabled_disk_threshold_clears_open_incident(client, admin, app, settings):
+    """Threshold 0 disables a level fleet-wide; open incidents clear."""
+    agent = enroll_agent(admin)
+    agent_id = agent["agent_id"]
+    heartbeat(admin, agent, _disk_metrics(95))
+    assert DISK_ALERT_KEY in _detail_alerts(client, agent_id)
+
+    app.state.settings = dataclasses.replace(
+        settings, alert_disk_warning_pct=0, alert_disk_critical_pct=0
+    )
+    try:
+        heartbeat(admin, agent, _disk_metrics(95))
+        # The condition is gone from the live map even though the disk is
+        # still 95% full, so the incident is resolved rather than cleared.
+        assert DISK_ALERT_KEY not in _detail_alerts(client, agent_id)
+        cleared_state = _state(app, agent_id)[DISK_ALERT_KEY]
+        assert cleared_state["cleared_at"]
+    finally:
+        app.state.settings = settings
+
+    # Re-enabling the thresholds revives the alert as a fresh incident.
+    heartbeat(admin, agent, _disk_metrics(95))
+    revived = _detail_alerts(client, agent_id)[DISK_ALERT_KEY]
+    assert revived["level"] == "critical"

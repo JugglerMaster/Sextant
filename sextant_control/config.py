@@ -180,6 +180,11 @@ class Settings:
     offline_after_seconds: int = 90
     agent_update_stale_seconds: int = 600
     alert_ack_ttl_hours: int = 168
+    # Disk/memory alert thresholds in percent; 0 disables that level.
+    alert_disk_warning_pct: int = 80
+    alert_disk_critical_pct: int = 90
+    alert_memory_warning_pct: int = 80
+    alert_memory_critical_pct: int = 90
     notify_enabled: bool = True
     notify_interval_seconds: int = 20
     notification_retention_days: int = 90
@@ -336,6 +341,10 @@ class Settings:
             offline_after_seconds=_int(env.get("SEXTANT_OFFLINE_AFTER_SECONDS"), 90, 15),
             agent_update_stale_seconds=_int(env.get("SEXTANT_AGENT_UPDATE_STALE_SECONDS"), 600, 30),
             alert_ack_ttl_hours=min(8760, _int(env.get("SEXTANT_ALERT_ACK_TTL_HOURS"), 168, 1)),
+            alert_disk_warning_pct=_int_range(env.get("SEXTANT_ALERT_DISK_WARNING_PCT"), 80, 0, 100),
+            alert_disk_critical_pct=_int_range(env.get("SEXTANT_ALERT_DISK_CRITICAL_PCT"), 90, 0, 100),
+            alert_memory_warning_pct=_int_range(env.get("SEXTANT_ALERT_MEMORY_WARNING_PCT"), 80, 0, 100),
+            alert_memory_critical_pct=_int_range(env.get("SEXTANT_ALERT_MEMORY_CRITICAL_PCT"), 90, 0, 100),
             notify_enabled=_bool(env.get("SEXTANT_NOTIFY_ENABLED"), True),
             notify_interval_seconds=min(3600, _int(env.get("SEXTANT_NOTIFY_INTERVAL_SECONDS"), 20, 5)),
             notification_retention_days=min(3650, _int(env.get("SEXTANT_NOTIFICATION_RETENTION_DAYS"), 90, 1)),

@@ -4,6 +4,19 @@ All notable changes to Sextant are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 semantic versioning.
 
+## [0.8.35] - 2026-12-15
+
+### Added
+
+- **Configurable disk/memory alert thresholds.** The hardcoded 80%/90%
+  warning/critical levels are now server settings: `SEXTANT_ALERT_DISK_WARNING_PCT`,
+  `SEXTANT_ALERT_DISK_CRITICAL_PCT`, `SEXTANT_ALERT_MEMORY_WARNING_PCT`, and
+  `SEXTANT_ALERT_MEMORY_CRITICAL_PCT` (defaults 80/90, range 0–100). A threshold
+  of 0 disables that level fleet-wide, which is the permanent-silence escape hatch
+  for a condition an operator has decided not to chase (e.g. a disk that is known
+  to sit at 83%). Open incidents for a disabled condition clear on the next
+  heartbeat; re-enabling the threshold revives the alert as a fresh incident.
+
 ## [0.8.34] - 2026-12-15
 
 ### Fixed

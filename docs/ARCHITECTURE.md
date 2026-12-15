@@ -337,7 +337,7 @@ The computed conditions are reconciled into `alert_states` on every heartbeat an
 - a condition that disappears gets `cleared_at` and loses its acknowledgement and snooze;
 - if the same key reappears after being cleared, it starts a new incident with a new id and fresh first-seen time, so the old acknowledgement cannot mute it.
 
-Acknowledgements are also bounded by `SEXTANT_ALERT_ACK_TTL_HOURS` (default 168, range 1–8760) from `acknowledged_at`; an expired acknowledgement is cleared so a persistent alert eventually becomes active again. Snoozes keep their explicit `snoozed_until` expiry. `alert_count` counts only current, unacknowledged, unexpired alerts. Raise/clear/acknowledge/re-acknowledge/snooze/expiry transitions are written to `agent_events`; steady heartbeats do not create events.
+Acknowledgements are also bounded by `SEXTANT_ALERT_ACK_TTL_HOURS` (default 168, range 1–8760) from `acknowledged_at`; an expired acknowledgement is cleared so a persistent alert eventually becomes active again. Snoozes keep their explicit `snoozed_until` expiry. `alert_count` counts only current, unacknowledged, unexpired alerts. Disk and memory thresholds come from `SEXTANT_ALERT_DISK_WARNING_PCT` / `SEXTANT_ALERT_DISK_CRITICAL_PCT` / `SEXTANT_ALERT_MEMORY_WARNING_PCT` / `SEXTANT_ALERT_MEMORY_CRITICAL_PCT` (defaults 80 and 90, range 0–100); a threshold of 0 disables that level for every agent, so a condition an operator has decided not to chase stops generating incidents and notifications fleet-wide. Raise/clear/acknowledge/re-acknowledge/snooze/expiry transitions are written to `agent_events`; steady heartbeats do not create events.
 
 ### Notifications
 

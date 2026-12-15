@@ -18,6 +18,7 @@ from .config import Settings
 from .db import Database, loads, parse_iso, utcnow, utcnow_iso
 from .views import (
     _agent_alerts,
+    alert_thresholds,
     effective_offline_after_seconds,
     heartbeat_seconds_from_row,
 )
@@ -49,7 +50,7 @@ def _agent_url(settings: Settings, agent_id: str) -> str:
     return f"{settings.public_url.rstrip('/')}/#agent/{urllib.parse.quote(agent_id, safe='')}"
 
 
-def _alert_map(row: sqlite3.Row) -> dict[str, dict[str, Any]]:
+def _alert_map(row: sqlite3.Row, settings: Settings) -> dict[str, dict[str, Any]]:
     disks = loads(row["disks"], [])
     gpus = loads(row["gpus"], [])
     services = loads(row["services"], [])
@@ -59,7 +60,9 @@ def _alert_map(row: sqlite3.Row) -> dict[str, dict[str, Any]]:
         gpus = []
     if not isinstance(services, list):
         services = []
-    alerts = _agent_alerts(disks, gpus, services, float(row["mem_pct"] or 0))
+    alerts = _agent_alerts(
+        disks, gpus, services, float(row["mem_pct"] or 0), alert_thresholds(settings)
+    )
     return {str(alert["key"]): alert for alert in alerts}
 
 
@@ -279,7 +282,7 @@ class NotificationService:
 
         events = set(self.settings.telegram_events)
         for row in rows:
-            alerts = _alert_map(row)
+            alerts = _alert_map(row, self.settings)
             states = self.database.reconcile_alert_states(
                 row["id"],
                 alerts,

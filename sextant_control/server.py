@@ -184,6 +184,7 @@ from .views import (
     _agent_alerts,
     agent_event_to_dict,
     agent_to_dict,
+    alert_thresholds,
     bounded_json,
     command_to_dict,
     docker_container_to_dict,
@@ -652,7 +653,7 @@ def _find_agent_alert(
     return None
 
 
-def _alert_map(row: Any) -> dict[str, dict[str, Any]]:
+def _alert_map(row: Any, config: Settings) -> dict[str, dict[str, Any]]:
     disks = loads(row["disks"], [])
     gpus = loads(row["gpus"], [])
     services = loads(row["services"], [])
@@ -662,7 +663,9 @@ def _alert_map(row: Any) -> dict[str, dict[str, Any]]:
         gpus = []
     if not isinstance(services, list):
         services = []
-    alerts = _agent_alerts(disks, gpus, services, float(row["mem_pct"] or 0))
+    alerts = _agent_alerts(
+        disks, gpus, services, float(row["mem_pct"] or 0), alert_thresholds(config)
+    )
     return {str(alert["key"]): alert for alert in alerts}
 
 
@@ -678,7 +681,7 @@ def _reconcile_agent_alerts(
     allow_clear = bool(row["last_seen"])
     return database.reconcile_alert_states(
         row["id"],
-        _alert_map(row),
+        _alert_map(row, config),
         now=now,
         at=at,
         ack_ttl_hours=config.alert_ack_ttl_hours,
