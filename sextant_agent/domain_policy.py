@@ -33,6 +33,11 @@ SSHD_BLOCK_BEGIN = "# BEGIN Sextant domain login policy"
 SSHD_BLOCK_END = "# END Sextant domain login policy"
 DEFAULT_PROTECTED_USERS = ("dadisc01",)
 PROTECTED_USER_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
+SSH_AUTH_DIRECTIVE_RE = re.compile(
+    r"^(?:UsePAM|PasswordAuthentication|KbdInteractiveAuthentication"
+    r"|ChallengeResponseAuthentication)\b",
+    re.IGNORECASE,
+)
 PAM_MODULE_DIRS = (
     Path("/lib/security"),
     Path("/usr/lib/security"),
@@ -235,6 +240,42 @@ def _ssh_allows_user(name: str, config: dict[str, str] | None) -> bool | None:
     return False
 
 
+def _verify_effective_ssh(
+    config: dict[str, str] | None, password_authentication: bool
+) -> str:
+    """Return an error when the effective sshd config contradicts the policy.
+
+    OpenSSH keeps the first occurrence of a keyword, so a directive the policy
+    cannot see (for example inside a ``Match`` block, or a duplicate that the
+    managed write did not neutralize) could silently keep domain logins broken.
+    An empty config means the effective configuration could not be read; there
+    is nothing to verify in that case.
+    """
+    if not config:
+        return ""
+    problems: list[str] = []
+    if str(config.get("usepam") or "").lower() != "yes":
+        problems.append("UsePAM is not enabled")
+    wanted = "yes" if password_authentication else "no"
+    for key, label in (
+        ("passwordauthentication", "PasswordAuthentication"),
+        ("kbdinteractiveauthentication", "KbdInteractiveAuthentication"),
+    ):
+        if str(config.get(key) or "").lower() != wanted:
+            problems.append(f"{label} is not {wanted}")
+    for key, label in (("allowusers", "AllowUsers"), ("allowgroups", "AllowGroups")):
+        if str(config.get(key) or "").strip():
+            problems.append(f"{label} still restricts logins")
+    if not problems:
+        return ""
+    return (
+        "The effective sshd configuration still contradicts the domain login "
+        "policy ("
+        + "; ".join(problems)
+        + "); SSH changes were rolled back."
+    )
+
+
 def _disable_allow_lists(messages: list[str], snapshot: _Snapshot) -> None:
     files = [SSHD_CONFIG]
     if SSHD_CONFIG_DIR.is_dir():
@@ -264,6 +305,26 @@ def _disable_allow_lists(messages: list[str], snapshot: _Snapshot) -> None:
             snapshot.remember(path)
             _write(path, "\n".join(lines) + "\n", mode=path.stat().st_mode & 0o777)
             messages.append(f"Removed allow-list restrictions from {path}.")
+
+
+def _neutralize_conflicting_directives(text: str) -> tuple[str, int]:
+    """Comment out sshd directives that would shadow the managed block.
+
+    OpenSSH keeps the first occurrence of a keyword, so an earlier
+    ``UsePAM no`` or ``PasswordAuthentication no`` in the main configuration
+    would silently win over the managed values when the host does not load
+    drop-in files. Returns the updated text and the number of disabled lines.
+    """
+    changed = 0
+    lines: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if SSH_AUTH_DIRECTIVE_RE.match(stripped):
+            lines.append(f"# Disabled by Sextant domain login policy: {stripped}")
+            changed += 1
+        else:
+            lines.append(line)
+    return "\n".join(lines) + "\n", changed
 
 
 def _sshd_uses_dropin(text: str) -> bool:
@@ -323,11 +384,18 @@ def _write_managed_ssh(
             messages.append(f"Removed the old managed block from {SSHD_CONFIG}.")
         return
     snapshot.remember(SSHD_CONFIG)
+    _backup(SSHD_CONFIG)
+    updated, neutralized = _neutralize_conflicting_directives(_strip_sshd_block(text))
     _write(
         SSHD_CONFIG,
-        _insert_sshd_block(text, directives),
+        _insert_sshd_block(updated, directives),
         mode=SSHD_CONFIG.stat().st_mode & 0o777,
     )
+    if neutralized:
+        messages.append(
+            f"Commented out {neutralized} conflicting SSH authentication "
+            f"directive(s) in {SSHD_CONFIG}."
+        )
     snapshot.remember(MANAGED_SSHD)
     MANAGED_SSHD.unlink(missing_ok=True)
     messages.append(f"Updated the managed block in {SSHD_CONFIG}.")
@@ -397,6 +465,12 @@ def _apply_ssh(policy: dict[str, Any], messages: list[str]) -> str:
                 f"Refusing to apply: local user {name} would lose SSH access. "
                 "SSH changes were rolled back."
             )
+
+    if ssh_login:
+        mismatch = _verify_effective_ssh(after, password_auth)
+        if mismatch:
+            snapshot.restore()
+            return mismatch
 
     reloaded = False
     for unit in ("ssh", "sshd"):

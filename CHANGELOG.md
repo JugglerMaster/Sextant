@@ -4,6 +4,24 @@ All notable changes to Sextant are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 semantic versioning.
 
+## [0.8.32] - 2026-12-15
+
+### Fixed
+
+- **Domain login policy now actually enables PAM SSH logins.** OpenSSH keeps
+  the *first* occurrence of a config keyword, so on hosts whose `sshd_config`
+  sets `UsePAM no`, `PasswordAuthentication no`, or an `AllowUsers`/
+  `AllowGroups` list — and that does not load `sshd_config.d` drop-ins — the
+  policy's managed block (appended before the first `Match` line) was being
+  silently shadowed. Domain users were then still refused at login. The agent
+  now comments out any conflicting top-level `UsePAM`,
+  `PasswordAuthentication`, `KbdInteractiveAuthentication`, or
+  `ChallengeResponseAuthentication` directives when it writes the managed
+  block, and afterwards verifies the *effective* `sshd -T` configuration
+  matches the policy (PAM on, the requested password-auth setting, no allow
+  lists), rolling back if it does not. Backups are taken before the managed
+  block is rewritten.
+
 ## [0.8.31] - 2026-12-12
 
 ### Fixed

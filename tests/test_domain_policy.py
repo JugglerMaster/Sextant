@@ -183,3 +183,51 @@ def test_login_policy_uses_dropin_when_sshd_includes_the_directory(monkeypatch, 
     assert "UsePAM yes" in dropin
     assert "PasswordAuthentication yes" in dropin
     assert domain_policy.SSHD_BLOCK_BEGIN not in (root / "sshd_config").read_text()
+
+
+def test_login_policy_overrides_conflicting_top_level_directives(monkeypatch, tmp_path):
+    root = _prepare(monkeypatch, tmp_path)
+    (root / "sshd_config").write_text(
+        "# local sshd\n"
+        "AllowUsers pi christopher dadisc01\n"
+        "PasswordAuthentication no\n"
+        "UsePAM no\n"
+        "#Match User anoncvs\n",
+        encoding="utf-8",
+    )
+    result = domain_policy.apply_login_policy(
+        {"protected_users": [], "ssh_login": True},
+        "corp.example.com",
+    )
+    assert result["status"] == "succeeded", result
+    sshd = (root / "sshd_config").read_text()
+    # OpenSSH keeps the first occurrence of a keyword; the conflicting lines
+    # must be disabled so the managed block below them takes effect.
+    assert (
+        "# Disabled by Sextant domain login policy: PasswordAuthentication no"
+        in sshd
+    )
+    assert "# Disabled by Sextant domain login policy: UsePAM no" in sshd
+    assert sshd.index("UsePAM no") < sshd.index(domain_policy.SSHD_BLOCK_BEGIN)
+    assert "UsePAM yes" in sshd
+
+
+def test_login_policy_rolls_back_when_effective_config_contradicts_policy(
+    monkeypatch, tmp_path
+):
+    root = _prepare(monkeypatch, tmp_path)
+    original = (root / "sshd_config").read_text()
+    monkeypatch.setattr(
+        domain_policy,
+        "_sshd_effective_config",
+        lambda: {"usepam": "no", "passwordauthentication": "no"},
+    )
+    result = domain_policy.apply_login_policy(
+        {"protected_users": [], "ssh_login": True},
+        "corp.example.com",
+    )
+    assert result["status"] == "failed"
+    assert "UsePAM is not enabled" in result["error"]
+    assert "rolled back" in result["error"]
+    assert (root / "sshd_config").read_text() == original
+    assert not (root / "sshd_config.d" / "90-sextant-domain.conf").exists()
