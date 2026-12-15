@@ -77,7 +77,14 @@ verifies that it is joined before changing anything, then:
   `/etc/ssh/sshd_config` before any `Match` section. It sets `UsePAM yes` and
   the chosen password/keyboard-interactive behavior;
 - comments out existing `AllowUsers`/`AllowGroups` restrictions (with backups),
-  because those block `user@domain` logins;
+  because those block `user@domain` logins, and any conflicting top-level
+  `UsePAM`, `PasswordAuthentication`, `KbdInteractiveAuthentication`, or
+  `ChallengeResponseAuthentication` directives. OpenSSH keeps the **first**
+  occurrence of a keyword, so a stale `UsePAM no` earlier in the file would
+  silently shadow the managed block;
+- verifies the *effective* configuration afterwards: `sshd -T` output must
+  match the policy (PAM on, the requested password-auth setting, no allow
+  lists), and the change is rolled back if it does not;
 - adds `pam_mkhomedir.so` to the session stack so directory users get a home
   directory on first login;
 - writes `/etc/sudoers.d/90-sextant-domain` granting the domain admin group
@@ -87,6 +94,11 @@ verifies that it is joined before changing anything, then:
 
 The policy only widens access. It never edits local accounts, passwords,
 authorized keys, or `/etc/sudoers`.
+
+The agent auto-detects the joined realm from `realm list` when the command
+carries no explicit domain; hosts joined to more than one realm (or none) fail
+with a clear error rather than guessing. The push endpoint targets the Linux
+agents you select — exclude the domain controller itself from the selection.
 
 ### Local-access safeguard
 

@@ -330,7 +330,7 @@ Operational follow-up, in order: fully configure the domain (Samba AD DC per
 [domain join](DOMAIN_JOIN.md) flow — after which domain accounts bypass UAC
 token filtering and this policy mainly serves workgroup/lab hosts.
 
-Domain status (2026-12-12): the Samba AD DC is configured and verified end to
+Domain status (2026-12-15): the Samba AD DC is configured and verified end to
 end — DNS zones and forwarders, LDAPS from the Sextant host with certificate
 validation, and clock sync on the DC and its members. The DC's LDAPS
 certificate was replaced with a private-CA certificate carrying a proper DNS
@@ -344,8 +344,13 @@ option 6 with the DC first and Pi-hole second; realm A/SRV/NS records resolve
 through it end to end. The nightly DC backup job was fixed after a cloud-init
 `/etc/hosts` rewrite broke name-based `finddc` (see [SAMBA_AD.md](SAMBA_AD.md)
 §14), and the workstation stranded on an old release recovered itself and is
-current. Remaining: join the first Windows client through the domain-join
-flow.
+current. The fleet-wide domain login policy has been pushed to both joined
+Linux hosts: their `sshd_config` allow-lists and conflicting auth directives
+are neutralized, the managed SSH block, `pam_mkhomedir`, and domain-admin
+sudoers are in place, and the effective `sshd -T` configuration plus a
+wrong-password PAM probe confirm `pam_sss` now processes domain-user logins
+(0.8.32/0.8.34). Remaining: a domain-user SSH login test with the real
+password, and joining the first Windows client through the domain-join flow.
 
 ## Suggested milestones
 

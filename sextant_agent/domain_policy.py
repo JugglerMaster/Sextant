@@ -140,7 +140,11 @@ def _detect_domain() -> str:
     current = ""
     for line in output.splitlines():
         stripped = line.strip()
-        if not stripped or stripped.startswith(" "):
+        if not stripped:
+            continue
+        if line[:1] in (" ", "\t"):
+            # Indented detail line: confirm the realm named on the last
+            # non-indented line when it reports membership.
             if current and "configured: kerberos-member" in stripped:
                 candidates.append(current)
         else:

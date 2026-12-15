@@ -231,3 +231,57 @@ def test_login_policy_rolls_back_when_effective_config_contradicts_policy(
     assert "rolled back" in result["error"]
     assert (root / "sshd_config").read_text() == original
     assert not (root / "sshd_config.d" / "90-sextant-domain.conf").exists()
+
+
+# ─── realm list output parsing (_detect_domain) ────────────────────
+
+
+_REALM_LIST_JOINED = (
+    "corp.example.com\n"
+    "  type: kerberos\n"
+    "  realm-name: CORP.EXAMPLE.COM\n"
+    "  domain-name: corp.example.com\n"
+    "  configured: kerberos-member\n"
+    "  server-software: active-directory\n"
+    "  client-software: sssd\n"
+    "  required-package: sssd-tools\n"
+    "  login-formats: %U@corp.example.com\n"
+    "  login-policy: allow-realm-logins\n"
+)
+
+_REALM_LIST_UNJOINED = (
+    "  type: kerberos\n"
+    "  configured: none\n"
+    "  server-software: active-directory\n"
+)
+
+
+def test_detect_domain_parses_single_joined_realm(monkeypatch):
+    monkeypatch.setattr(
+        domain_policy, "_realm_output", lambda domain="": _REALM_LIST_JOINED
+    )
+    assert domain_policy._detect_domain() == "corp.example.com"
+
+
+def test_detect_domain_returns_empty_when_not_joined(monkeypatch):
+    monkeypatch.setattr(
+        domain_policy, "_realm_output", lambda domain="": _REALM_LIST_UNJOINED
+    )
+    assert domain_policy._detect_domain() == ""
+
+
+def test_detect_domain_returns_empty_for_multiple_joined_realms(monkeypatch):
+    monkeypatch.setattr(
+        domain_policy,
+        "_realm_output",
+        lambda domain="": _REALM_LIST_JOINED + "\n" + _REALM_LIST_JOINED.replace(
+            "corp.example.com", "other.example.com"
+        ),
+    )
+    assert domain_policy._detect_domain() == ""
+
+
+def test_detect_domain_ignores_listed_but_unconfigured_realms(monkeypatch):
+    output = _REALM_LIST_JOINED + "\nother.example.com\n  configured: none\n"
+    monkeypatch.setattr(domain_policy, "_realm_output", lambda domain="": output)
+    assert domain_policy._detect_domain() == "corp.example.com"

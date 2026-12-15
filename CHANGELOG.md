@@ -4,6 +4,20 @@ All notable changes to Sextant are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 semantic versioning.
 
+## [0.8.34] - 2026-12-15
+
+### Fixed
+
+- **Domain login policy now auto-detects the realm again.** The `realm list`
+  output parser in the agent's domain login policy tested for indentation on
+  the *stripped* line, so it could never be true and every indented detail
+  line reset the candidate realm to empty. Domain detection therefore always
+  returned "not joined to exactly one Active Directory domain" unless the
+  command carried an explicit `domain` argument. Indentation is now checked on
+  the raw line, and parser tests cover joined, unjoined, multi-realm, and
+  listed-but-unconfigured `realm list` output (previously only monkeypatched
+  around).
+
 ## [0.8.33] - 2026-12-15
 
 ### Added
