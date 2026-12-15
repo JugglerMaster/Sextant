@@ -4,6 +4,30 @@ All notable changes to Sextant are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 semantic versioning.
 
+## [0.8.36] - 2026-12-15
+
+### Fixed
+
+- **Directed-update result reporting no longer crashes.** `_report_update_result`
+  read `self.config.id`, a field that does not exist on `AgentConfig` (the field
+  is `agent_id`), so every result POST raised `AttributeError` that was swallowed
+  by the surrounding `except`. On Windows this made the server-side rollout sweep
+  mark updates as failed even though the new version had been fully staged and
+  the `current` junction switched — the only missing step was the agent restart,
+  and the failure looked like an update failure. A regression test now asserts
+  the report reaches `/api/agent/<agent_id>/update/result` on both the success
+  and failure paths.
+
+- **Windows self-restart path hardened.** `schtasks /End` alone proved unable to
+  terminate the agent process (both 0.8.35 Windows rollouts stalled with the
+  task still registered as "running", so every follow-up `/Run` was refused and
+  the machine kept running the stale version). The detached restart script now
+  follows `/End` with a direct `Stop-Process -Force`, clears stale "currently
+  running" task state before retrying `/Run`, waits up to 30 s for the new
+  process to appear, and logs every step to
+  `SextantAgent\restart.log` under `%ProgramData%` so future failures can be
+  diagnosed after the fact.
+
 ## [0.8.35] - 2026-12-15
 
 ### Added

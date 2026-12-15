@@ -40,22 +40,52 @@ def _schedule_agent_restart() -> None:
     """
     if os.name == "nt":
         # The initial delay gives the agent time to report the update result.
-        # After /End, keep retrying /Run until the agent process is actually
-        # back: a one-shot /Run that transiently fails would otherwise leave
-        # the machine permanently offline with the junction already switched.
+        # schtasks /End alone proved unreliable at actually terminating the
+        # agent process (both 0.8.35 Windows rollouts stalled with the task
+        # still registered as "running", so every follow-up /Run was refused
+        # and the machine kept running the stale version with the junction
+        # already switched). Follow /End with a direct Stop-Process, clear any
+        # stale "currently running" task state before retrying /Run, wait for
+        # the new process to actually appear, and log every step to
+        # restart.log so a failure can be diagnosed after the fact.
         script = (
-            "Start-Sleep -Seconds 5\n"
-            "schtasks /End /TN SextantAgent 2>$null\n"
-            "Start-Sleep -Seconds 3\n"
-            "$started = $false\n"
-            "for ($i = 0; $i -lt 6; $i++) {\n"
-            "  if (-not (Get-Process -Name sextant-agent -ErrorAction SilentlyContinue)) {\n"
-            "    schtasks /Run /TN SextantAgent 2>$null\n"
-            "    $started = $true\n"
-            "  }\n"
-            "  Start-Sleep -Seconds 5\n"
-            "  if ($started -and (Get-Process -Name sextant-agent -ErrorAction SilentlyContinue)) { break }\n"
+            "$log = Join-Path $env:ProgramData 'SextantAgent\\restart.log'\n"
+            "function Log($msg) {\n"
+            "  \"$(Get-Date -Format o) $msg\" | Out-File -FilePath $log -Append -Encoding utf8\n"
             "}\n"
+            "Start-Sleep -Seconds 5\n"
+            "Log 'restart script starting'\n"
+            "schtasks /End /TN SextantAgent 2>$null\n"
+            "Stop-Process -Name sextant-agent -Force -ErrorAction SilentlyContinue\n"
+            "Start-Sleep -Seconds 2\n"
+            "$done = $false\n"
+            "for ($i = 0; $i -lt 12; $i++) {\n"
+            "  $alive = Get-Process -Name sextant-agent -ErrorAction SilentlyContinue\n"
+            "  if ($alive) {\n"
+            "    Log \"attempt $i: agent process alive (pid $($alive.Id))\"\n"
+            "    break\n"
+            "  }\n"
+            "  $out = (schtasks /Run /TN SextantAgent 2>&1 | Out-String).Trim()\n"
+            "  Log \"attempt $i: /Run -> $out\"\n"
+            "  if ($out -notmatch 'SUCCESS') {\n"
+            "    # Stale 'currently running' state: try to clear it, then retry.\n"
+            "    schtasks /End /TN SextantAgent 2>$null | Out-Null\n"
+            "    Start-Sleep -Seconds 3\n"
+            "    continue\n"
+            "  }\n"
+            "  # /Run accepted: wait up to 30s for the new process to appear.\n"
+            "  for ($j = 0; $j -lt 6; $j++) {\n"
+            "    Start-Sleep -Seconds 5\n"
+            "    if (Get-Process -Name sextant-agent -ErrorAction SilentlyContinue) {\n"
+            "      Log 'agent restarted successfully'\n"
+            "      $done = $true\n"
+            "      break\n"
+            "    }\n"
+            "  }\n"
+            "  if ($done) { break }\n"
+            "  Log 'no process after /Run SUCCESS; retrying'\n"
+            "}\n"
+            "if (-not $done) { Log 'restart FAILED: agent did not come back' }\n"
         )
         try:
             subprocess.Popen(

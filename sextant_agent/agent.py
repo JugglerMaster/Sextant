@@ -502,7 +502,7 @@ class AgentRunner:
         try:
             self.client._request(
                 "POST",
-                f"/api/agent/{self.config.id}/update/result",
+                f"/api/agent/{self.config.agent_id}/update/result",
                 {
                     "status": status,
                     "version": version,

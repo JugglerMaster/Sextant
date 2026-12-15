@@ -233,12 +233,17 @@ def test_schedule_agent_restart_windows_verifies_task_returns(monkeypatch):
     assert args[0] == "powershell.exe"
     script = str(args[-1])
     assert "schtasks /End /TN SextantAgent" in script
+    # /End alone proved unable to terminate the agent process, so the script
+    # also force-kills it directly before attempting /Run.
+    assert "Stop-Process -Name sextant-agent -Force" in script
     # The restart retries /Run until the agent process is actually back, so a
     # transient /Run failure cannot leave the machine permanently offline.
     assert "schtasks /Run /TN SextantAgent" in script
     assert "Get-Process -Name sextant-agent" in script
     assert "for (" in script
-    assert "$started" in script
+    assert "$done" in script
+    # Every step is logged so a failure can be diagnosed after the fact.
+    assert "restart.log" in script
 
 
 def test_executor_chunk_callback_streams_stdout_and_stderr_before_completion():
@@ -399,6 +404,43 @@ def test_directed_update_bypasses_notice_dedupe(monkeypatch):
             "version": "9.9.9",
             "current_version": "0.8.15",
         }
+    ]
+
+
+def test_report_update_result_uses_agent_id(monkeypatch):
+    # Regression: _report_update_result used self.config.id, which does not
+    # exist on AgentConfig (the field is agent_id), so every directed-update
+    # result POST raised AttributeError. On Windows that made the server-side
+    # rollout sweep mark updates as failed even though the update had been
+    # applied successfully on disk and only the restart was missing.
+    config = AgentConfig(server_url="https://x", agent_id="agt_report", agent_token="token")
+    runner = AgentRunner(config)
+    calls: list[tuple] = []
+
+    def fake_request(method, path, payload=None, **kwargs):
+        calls.append((method, path, payload))
+        return {}
+
+    monkeypatch.setattr(runner.client, "_request", fake_request)
+    runner._report_update_result("success", "0.8.36", "")
+    assert calls == [
+        (
+            "POST",
+            "/api/agent/agt_report/update/result",
+            {"status": "success", "version": "0.8.36", "error": ""},
+        )
+    ]
+
+    # The failure path reports the error verbatim (and never raises out, since
+    # _report_update_result swallows exceptions by design).
+    calls.clear()
+    runner._report_update_result("failure", "0.8.36", "boom")
+    assert calls == [
+        (
+            "POST",
+            "/api/agent/agt_report/update/result",
+            {"status": "failure", "version": "0.8.36", "error": "boom"},
+        )
     ]
 
 
