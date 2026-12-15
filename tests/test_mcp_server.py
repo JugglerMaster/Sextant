@@ -833,3 +833,181 @@ def test_mcp_rollout_tools_require_admin(feed_mcp):
     # Read-only rollout tools are available to any signed-in user.
     _tool_data(client, token, "list_rollouts", {})
     _tool_data(client, token, "list_update_profiles", {})
+
+
+# ─── Release management tools ──────────────────────────────────────
+
+
+@pytest.fixture()
+def release_mcp(settings, tmp_path, monkeypatch):
+    """Feed- and self-update-stubbed app with MCP enabled.
+
+    ``server_update_status``/``apply``/``rollback`` hit the stubbed feed and
+    never touch the real release root; ``import_agent_releases`` downloads via
+    the stubbed downloader. Yields ``(client, admin, token, calls)`` where
+    ``calls`` records what the stubs were asked to do.
+    """
+    import hashlib
+    from dataclasses import replace
+    from pathlib import Path
+
+    from fastapi.testclient import TestClient
+
+    from sextant_control import selfupdate, updates
+    from sextant_control.server import create_app
+
+    config = replace(
+        settings,
+        update_feed="github:owner/repo",
+        update_release_root=str(tmp_path / "releases"),
+        update_current_link=str(tmp_path / "current"),
+        update_restart_trigger=str(tmp_path / "restart-request"),
+    )
+
+    calls: dict[str, list] = {"applied": [], "rolled_back": [], "checked": 0}
+
+    def fake_check(feed, **kwargs):
+        calls["checked"] += 1
+        asset = {
+            "name": "sextant-9.9.9-py3-none-any.whl",
+            "size": 128,
+            "url": "https://example.test/sextant-9.9.9.whl",
+            "sha256": "a" * 64,
+            "arch": "",
+            "kind": "wheel",
+            "version": "9.9.9",
+        }
+        return {
+            "enabled": True,
+            "feed": "github:owner/repo",
+            "feed_kind": "github",
+            "feed_state": "ok",
+            "current_version": "0.5.1",
+            "latest_version": "9.9.9",
+            "update_available": True,
+            "url": "https://example.test/releases",
+            "notes": "",
+            "published_at": "",
+            "assets": [asset],
+            "selected_asset": asset,
+            "hash_available": True,
+            "apply_available": True,
+            "apply_disabled_reason": "",
+            "checked_at": "2026-12-15T00:00:00Z",
+            "error": "",
+        }
+
+    monkeypatch.setattr(updates, "check_update", fake_check)
+
+    def fake_apply(info, **kwargs):
+        version = str(kwargs.get("version") or info.get("latest_version") or "")
+        calls["applied"].append(version)
+        return {
+            "status": "switched",
+            "version": version,
+            "previous_version": "0.5.1",
+            "sha256": "a" * 64,
+            "size": 128,
+            "restart_required": True,
+            "restarting": True,
+            "restart_requested": True,
+            "instructions": "Restarting.",
+        }
+
+    monkeypatch.setattr(selfupdate, "apply_update", fake_apply)
+
+    def fake_rollback(**kwargs):
+        calls["rolled_back"].append(True)
+        return {
+            "status": "rolled_back",
+            "version": "0.5.1",
+            "rolled_back_from": "9.9.9",
+            "restart_required": True,
+            "restarting": True,
+            "restart_requested": True,
+            "instructions": "Restarting.",
+        }
+
+    monkeypatch.setattr(selfupdate, "rollback_update", fake_rollback)
+
+    # import_agent_releases: feed listing + wheel download.
+    from tests.test_agent_rollouts import _feed_release
+
+    feed = [_feed_release("0.9.1")]
+    monkeypatch.setattr(updates, "list_releases", lambda feed_url, limit=30: feed)
+
+    def fake_download(url, destination, **kwargs):
+        data = b"wheel"
+        Path(destination).write_bytes(data)
+        return {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+    monkeypatch.setattr(selfupdate, "download_artifact", fake_download)
+
+    app = create_app(config)
+    with TestClient(app) as client:
+        admin = login(client)
+        client.app.state.db.set_system_settings({"mcp": {"enabled": True}}, "system")
+        yield client, admin, _issue_mcp_token(client, admin), calls
+
+
+def test_mcp_server_update_status(release_mcp):
+    client, _admin, token, calls = release_mcp
+    status = _tool_data(client, token, "server_update_status", {})
+    assert status["update_available"] is True
+    assert status["latest_version"] == "9.9.9"
+    assert status["current_version"] == "0.5.1"
+    assert calls["checked"] >= 1
+
+    # A forced re-check hits the feed again.
+    before = calls["checked"]
+    _tool_data(client, token, "server_update_status", {"force": True})
+    assert calls["checked"] > before
+
+
+def test_mcp_server_update_apply(release_mcp):
+    client, admin, token, calls = release_mcp
+    db = client.app.state.db
+
+    applied = _tool_data(client, token, "server_update_apply", {"version": "9.9.9"})
+    assert applied["restarting"] is True
+    assert applied["version"] == "9.9.9"
+    assert calls["applied"] == ["9.9.9"]
+
+    rows, total = db.audit_history(limit=20, action="update.apply")
+    assert total >= 1
+    assert rows[0]["actor"] == admin["user"]["username"]
+
+    # A version that is not the latest feed release is rejected.
+    result = _tool_payload(client, token, "server_update_apply", {"version": "8.8.8"})
+    assert "not the latest" in _tool_error_text(result)
+    assert calls["applied"] == ["9.9.9"]
+
+
+def test_mcp_server_update_rollback(release_mcp):
+    client, _admin, token, calls = release_mcp
+    result = _tool_data(client, token, "server_update_rollback", {})
+    assert result["status"] == "rolled_back"
+    assert result["rolled_back_from"] == "9.9.9"
+    assert calls["rolled_back"] == [True]
+
+
+def test_mcp_import_agent_releases(release_mcp):
+    client, _admin, token, _calls = release_mcp
+    result = _tool_data(client, token, "import_agent_releases", {"prune": False})
+    assert [item["version"] for item in result["prepared"]] == ["0.9.1"]
+    assert result["failed"] == []
+
+
+def test_mcp_release_tools_require_admin(release_mcp):
+    client, admin, _token, _calls = release_mcp
+    operator = _create_user(client, admin, "mcprelease", "operator", "mcprelease pass 1")
+    token = _issue_mcp_token(client, operator)
+
+    for name, arguments in (
+        ("server_update_status", {}),
+        ("server_update_apply", {"version": "9.9.9"}),
+        ("server_update_rollback", {}),
+        ("import_agent_releases", {}),
+    ):
+        result = _tool_payload(client, token, name, arguments)
+        assert "admin access" in _tool_error_text(result)

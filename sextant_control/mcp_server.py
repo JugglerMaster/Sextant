@@ -428,6 +428,14 @@ class McpRuntime:
     def store(self):
         return self._app.state.store
 
+    def update_cache(self) -> dict[str, Any]:
+        """The app's shared update-check cache (created on first use)."""
+        cache = getattr(self._app.state, "update_cache", None)
+        if not isinstance(cache, dict):
+            cache = {"at": 0.0, "data": None}
+            self._app.state.update_cache = cache
+        return cache
+
     def notification_service(self):
         return self._app.state.notifications
 
@@ -588,8 +596,9 @@ def build_mcp_server(runtime: McpRuntime) -> tuple[Any, Any]:
         instructions=(
             "You are an operator for the Sextant fleet console. Use the tools to inspect fleet state, "
             "inspect agents, inspect notifications, docker hosts, and discovery findings, dispatch "
-            "commands and wake packets to the fleet, manage agent update rollouts, and read command "
-            "results. Tool calls are audited server-side. "
+            "commands and wake packets to the fleet, manage agent update rollouts and "
+            "control-server releases (status, apply, rollback, agent-release import), and read "
+            "command results. Tool calls are audited server-side. "
             "Never invent information the tools do not provide."
         ),
         version=_PACKAGE_VERSION,
@@ -994,6 +1003,231 @@ def build_mcp_server(runtime: McpRuntime) -> tuple[Any, Any]:
         )
         return {"deleted": rollout["id"]}
 
+    # -- release management helpers ------------------------------------------
+
+    def _update_payload(config: Any, data: dict[str, Any]) -> dict[str, Any]:
+        """Decorate a raw feed check the way the admin Updates panel does."""
+        from . import selfupdate, updates
+
+        return updates.decorate_status(
+            data,
+            check_interval_hours=config.update_check_hours,
+            state=selfupdate.read_state(config.update_state_path),
+            restart_pending=selfupdate.restart_pending(config.update_restart_path),
+        )
+
+    def _check_feed(
+        config: Any,
+        user: dict[str, Any],
+        database: Database,
+        action: str,
+        force: bool,
+    ) -> tuple[dict[str, Any], bool]:
+        """Check the update feed, sharing the app's TTL cache with the dashboard."""
+        from . import updates
+
+        if not config.update_feed:
+            return updates.check_update(""), False
+        cache = runtime.update_cache()
+        now = time.monotonic()
+        ttl = config.update_check_hours * 3600
+        if force or cache["data"] is None or now - cache["at"] > ttl:
+            data = updates.check_update(config.update_feed)
+            cache["data"] = data
+            cache["at"] = now
+            database.audit(
+                user["username"],
+                action,
+                updates.sanitize_feed(config.update_feed),
+                {
+                    "latest_version": data.get("latest_version", ""),
+                    "update_available": bool(data.get("update_available")),
+                    "feed_state": data.get("feed_state", ""),
+                    "error": updates.sanitize_error(data.get("error", "")),
+                },
+            )
+            return data, True
+        return cache["data"], False
+
+    def _server_update_status(force: bool) -> dict[str, Any]:
+        token = _access_token_from_context()
+        user = _require_user(runtime.database(), token)
+        _require_admin(user, "server_update_status")
+        config = runtime.settings()
+        data, _checked = _check_feed(
+            config, user, runtime.database(), "update.check", bool(force)
+        )
+        return _update_payload(config, data)
+
+    def _server_update_apply(version: str) -> dict[str, Any]:
+        from . import selfupdate, updates
+        from .server import _publish_agent_wheel
+
+        token = _access_token_from_context()
+        user = _require_user(runtime.database(), token)
+        _require_admin(user, "server_update_apply")
+        database = runtime.database()
+        config = runtime.settings()
+        store = runtime.store()
+        target = str(version or "").strip().lstrip("vV")
+        if not target:
+            raise ToolError("version is required.")
+        if not config.update_feed:
+            raise ToolError("No update feed is configured.")
+        data, _checked = _check_feed(config, user, database, "update.check", True)
+        decorated = _update_payload(config, data)
+        if not decorated.get("update_available"):
+            raise ToolError("No newer release is available.")
+        latest = str(decorated.get("latest_version") or "")
+        if updates.parse_version(target) != updates.parse_version(latest):
+            raise ToolError(
+                f"Target version {target or '(empty)'} is not the latest available "
+                f"release ({latest})."
+            )
+        if updates.parse_version(target) <= updates.parse_version(_PACKAGE_VERSION):
+            raise ToolError("That version is already installed.")
+        if not decorated.get("apply_available"):
+            raise ToolError(
+                str(
+                    decorated.get("apply_disabled_reason")
+                    or "The update cannot be applied."
+                )
+            )
+
+        def publish_agent_wheel(**kwargs: Any) -> Any:
+            if not config.store_enabled:
+                return None
+            kwargs["wheel_path"] = kwargs.pop("wheel")
+            return _publish_agent_wheel(
+                database,
+                store,
+                actor=user["username"],
+                **kwargs,
+            )
+
+        try:
+            result = selfupdate.apply_update(
+                decorated,
+                version=target,
+                release_root=config.update_release_path,
+                current_link=config.update_current_path,
+                trigger_path=config.update_restart_path,
+                state_path=config.update_state_path,
+                max_bytes=config.update_download_max_mb * 1024 * 1024,
+                publisher=publish_agent_wheel,
+            )
+        except selfupdate.UpdateError as exc:
+            database.audit(
+                user["username"],
+                "update.apply",
+                target,
+                {"status": "failed", "error": updates.sanitize_error(exc)},
+            )
+            raise
+        database.audit(
+            user["username"],
+            "update.apply",
+            target,
+            {
+                "status": result.get("status", ""),
+                "previous_version": result.get("previous_version", ""),
+                "sha256": result.get("sha256", ""),
+                "size": result.get("size", 0),
+                "restart_requested": bool(result.get("restart_requested")),
+                "agent_release_id": result.get("agent_release_id", ""),
+                "agent_publish_error": result.get("agent_publish_error", ""),
+            },
+        )
+        return {
+            **result,
+            "warning": (
+                "The control server restarts to activate the new release; this MCP "
+                "session and the dashboard drop briefly. Reconnect after the restart."
+            ),
+        }
+
+    def _server_update_rollback() -> dict[str, Any]:
+        from . import selfupdate, updates
+
+        token = _access_token_from_context()
+        user = _require_user(runtime.database(), token)
+        _require_admin(user, "server_update_rollback")
+        database = runtime.database()
+        config = runtime.settings()
+        try:
+            result = selfupdate.rollback_update(
+                release_root=config.update_release_path,
+                current_link=config.update_current_path,
+                trigger_path=config.update_restart_path,
+                state_path=config.update_state_path,
+            )
+        except selfupdate.UpdateError as exc:
+            database.audit(
+                user["username"],
+                "update.rollback",
+                "",
+                {"status": "failed", "error": updates.sanitize_error(exc)},
+            )
+            raise
+        database.audit(
+            user["username"],
+            "update.rollback",
+            str(result.get("version") or ""),
+            {
+                "status": result.get("status", ""),
+                "rolled_back_from": result.get("rolled_back_from", ""),
+                "restart_requested": bool(result.get("restart_requested")),
+            },
+        )
+        cached = runtime.update_cache().get("data")
+        data = cached if isinstance(cached, dict) else updates.check_update("")
+        return {**result, "update": _update_payload(config, data)}
+
+    def _import_agent_releases(
+        prune: bool,
+        versions: list[str] | None,
+    ) -> dict[str, Any]:
+        from . import selfupdate, updates
+        from .server import _prepare_agent_releases
+
+        token = _access_token_from_context()
+        user = _require_user(runtime.database(), token)
+        _require_admin(user, "import_agent_releases")
+        database = runtime.database()
+        config = runtime.settings()
+        if not config.store_enabled:
+            raise ToolError("The package store is disabled.")
+        wanted = {str(v).strip() for v in (versions or []) if str(v).strip()}
+        try:
+            result = _prepare_agent_releases(
+                database,
+                runtime.store(),
+                config,
+                actor=user["username"],
+                versions=wanted or None,
+                prune=bool(prune),
+            )
+        except selfupdate.UpdateError as exc:
+            database.audit(
+                user["username"],
+                "agent-update.prepare",
+                updates.sanitize_feed(config.update_feed),
+                {"status": "failed", "error": str(exc)},
+            )
+            raise
+        database.audit(
+            user["username"],
+            "agent-update.prepare",
+            updates.sanitize_feed(config.update_feed),
+            {
+                "prepared": [item["version"] for item in result["prepared"]],
+                "skipped": result["skipped"],
+                "failed": result["failed"],
+                "pruned": [item["version"] for item in result.get("pruned", [])],
+            },
+        )
+        return result
+
     def _tests_run_suite(selector: str, include_smoke: bool) -> dict[str, Any]:
         token = _access_token_from_context()
         user = _require_user(runtime.database(), token)
@@ -1377,6 +1611,84 @@ def build_mcp_server(runtime: McpRuntime) -> tuple[Any, Any]:
     )
     def delete_rollout(rollout_id: str) -> dict[str, Any]:
         return _tool_body(_delete_rollout, "delete_rollout")(rollout_id)
+
+    # -- release management tools --------------------------------------------
+
+    @mcp_server.tool(
+        name="server_update_status",
+        title="Server update status",
+        description=(
+            "Return the control server's update status: installed version, latest feed "
+            "release, and whether an update or rollback can be applied. Reuses the "
+            "dashboard's cached check unless it is stale or force is set. Admins only."
+        ),
+        annotations={
+            "readOnlyHint": True,
+            "idempotentHint": True,
+            "destructiveHint": False,
+        },
+    )
+    def server_update_status(force: bool = False) -> dict[str, Any]:
+        return _tool_body(_server_update_status, "server_update_status")(force)
+
+    @mcp_server.tool(
+        name="server_update_apply",
+        title="Apply server update",
+        description=(
+            "Self-update the control server to the latest feed release: stages the new "
+            "release, publishes the matching agent wheel to the store, switches the "
+            "current release, and requests a service restart. Only the latest feed "
+            "release can be applied. WARNING: the server restarts, dropping this MCP "
+            "session and the dashboard briefly. Admins only."
+        ),
+        annotations={
+            "readOnlyHint": False,
+            "idempotentHint": False,
+            "destructiveHint": True,
+        },
+    )
+    def server_update_apply(version: str) -> dict[str, Any]:
+        return _tool_body(_server_update_apply, "server_update_apply")(version)
+
+    @mcp_server.tool(
+        name="server_update_rollback",
+        title="Rollback server update",
+        description=(
+            "Switch the control server back to the previous recorded release and "
+            "request a service restart (the session drops briefly). Fails when no "
+            "rollback target is recorded. Admins only."
+        ),
+        annotations={
+            "readOnlyHint": False,
+            "idempotentHint": False,
+            "destructiveHint": True,
+        },
+    )
+    def server_update_rollback() -> dict[str, Any]:
+        return _tool_body(_server_update_rollback, "server_update_rollback")()
+
+    @mcp_server.tool(
+        name="import_agent_releases",
+        title="Import agent releases",
+        description=(
+            "Download agent wheels from the update feed into the local package store "
+            "(the store rollouts serve from). Pass specific versions to stage only "
+            "those; with none, every feed release is staged. prune also trims the "
+            "store to deployed/rollout/keep versions. Admins only."
+        ),
+        annotations={
+            "readOnlyHint": False,
+            "idempotentHint": True,
+            "destructiveHint": False,
+        },
+    )
+    def import_agent_releases(
+        prune: bool = True,
+        versions: list[str] | None = None,
+    ) -> dict[str, Any]:
+        return _tool_body(_import_agent_releases, "import_agent_releases")(
+            prune, versions
+        )
 
     @mcp_server.tool(
         name="tests_run_suite",

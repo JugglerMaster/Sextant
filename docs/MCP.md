@@ -32,6 +32,10 @@ present and the dashboard toggle is on.
 | `set_rollout_status` | admin | Pause (`paused`) or resume (`active`) a rollout; resuming directs the next batch immediately |
 | `retry_rollout` | admin | Reset failed agents to pending and re-advance the rollout |
 | `delete_rollout` | admin | Delete a rollout and its per-agent rows |
+| `server_update_status` | admin | Control-server update status: installed version, latest feed release, and whether an update or rollback can be applied |
+| `server_update_apply` | admin | Self-update the control server to the latest feed release (stages, publishes the matching agent wheel, switches `current`, requests a restart — the session drops briefly) |
+| `server_update_rollback` | admin | Switch the control server back to the previous recorded release and request a restart |
+| `import_agent_releases` | admin | Download agent wheels from the update feed into the local package store (optionally prune to deployed/rollout/keep versions) |
 | `tests_run_suite` | operator | Run pytest (and the jsdom dashboard smoke test when reachable) inside the configured dev checkout |
 
 Server policy, agent local ceilings, and per-kind gates still apply: a command
@@ -59,6 +63,13 @@ There is deliberately **no blocking wait tool**: agents dispatch, then poll
 Rollout workflow: `list_update_profiles` → `create_rollout` →
 `inspect_rollout` to watch batches → `set_rollout_status` to pause/resume →
 `retry_rollout` after fixing a failed agent → `delete_rollout` when done.
+
+Control-server release workflow: `server_update_status` to see the installed and
+latest versions → `import_agent_releases` to stage agent wheels from the feed →
+`server_update_apply` to self-update the server (it publishes the matching agent
+wheel to the store and restarts, dropping the session briefly) →
+`server_update_rollback` to return to the previous release if needed. Use
+`create_rollout` to push the new agent version to the fleet afterwards.
 
 ## Enable / disable
 

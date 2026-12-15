@@ -4,6 +4,24 @@ All notable changes to Sextant are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 semantic versioning.
 
+## [0.8.33] - 2026-12-15
+
+### Added
+
+- **MCP release-management tools.** The embedded MCP server now exposes the
+  control-server release flow so an AI operator can run the deploy/release
+  loop itself: `server_update_status` (installed vs. latest feed release and
+  whether an update/rollback is applicable), `server_update_apply` (self-update
+  the server to the latest feed release — stages it, publishes the matching
+  agent wheel to the store, switches `current`, and requests the restart),
+  `server_update_rollback` (return to the previous recorded release), and
+  `import_agent_releases` (stage agent wheels from the update feed into the
+  local package store, with optional pruning). All four are admin-only, reuse
+  the dashboard's cached feed check and the same audit trail as the REST
+  update endpoints, and are documented in `docs/MCP.md`. `server_update_apply`
+  and `server_update_rollback` restart the server, briefly dropping the MCP
+  session and dashboard.
+
 ## [0.8.32] - 2026-12-15
 
 ### Fixed
