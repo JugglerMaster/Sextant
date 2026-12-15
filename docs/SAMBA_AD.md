@@ -668,6 +668,18 @@ If Sextant returns `503 Directory authentication is unavailable`, check LDAPS
 reachability, the CA bundle, and the service bind DN/password. If it returns
 `401`, check the user filter, the user's password, and duplicate search matches.
 
+### Domain login policy for member hosts
+
+The policy above only controls Sextant's own web login. For the joined member
+hosts, Sextant can also push a fleet-wide domain login policy that enables
+`user@realm` SSH logins: it neutralizes conflicting `AllowUsers`/`AllowGroups`
+allow-lists and stale `UsePAM`/password-authentication directives (OpenSSH keeps
+the first occurrence of a keyword), writes a managed `sshd_config` block,
+enables `pam_mkhomedir` for home-directory creation, and grants sudo to the
+domain admin group. Exclude the domain controller from the selection — the
+policy targets member hosts only. See [DOMAIN_JOIN.md](DOMAIN_JOIN.md) for the
+full behavior and the **Settings → Domain login** page for the saved policy.
+
 ---
 
 ## 14. Backup and recovery
